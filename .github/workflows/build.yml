@@ -5,23 +5,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -qo lite-vpn.zip 'p/*'
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: 17}
       - uses: actions/setup-go@v5
-        with: {go-version: '1.23'}
+        with: {go-version: '1.26.x'}
+      - uses: nttld/setup-ndk@v1
+        with: {ndk-version: r28}
       - name: Build libbox
         run: |
-          cd p
-          git clone --depth 1 --branch v1.11.4 https://github.com/SagerNet/sing-box sb
+          set -e
+          git clone --depth 1 --branch v1.14.9 https://github.com/SagerNet/sing-box sb
           cd sb
-          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
-          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.4
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.12
           export PATH=$PATH:$(go env GOPATH)/bin
-          go run ./cmd/internal/build_libbox -target android
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64
+          mkdir -p ../app/libs
           cp libbox.aar ../app/libs/
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
-      - run: cd p && gradle :app:assembleRelease --no-daemon
+      - run: gradle :app:assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
-        with: {name: apk, path: p/app/build/outputs/apk/release/*.apk}
+        with: {name: apk, path: app/build/outputs/apk/release/*.apk}

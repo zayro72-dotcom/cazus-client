@@ -1,0 +1,4 @@
+-keep class app.lite.** { *; }
+-keep class io.nekohasekai.** { *; }
+-keep class go.** { *; }
+-dontwarn **
