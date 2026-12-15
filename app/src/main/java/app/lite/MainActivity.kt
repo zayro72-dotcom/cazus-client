@@ -10,7 +10,7 @@ import java.net.URL
 class MainActivity : Activity() {
     private var servers = listOf<JSONObject>()
     private var pendingCfg: String? = null
-    private lateinit var spin: Spinner; private lateinit var status: TextView; private lateinit var url: EditText
+    private lateinit var spin: Spinner; private lateinit var dnsSpin: Spinner; private lateinit var status: TextView; private lateinit var url: EditText
     private val sp by lazy { getSharedPreferences("s", 0) }
 
     override fun onCreate(b: Bundle?) {
@@ -19,10 +19,17 @@ class MainActivity : Activity() {
         url = EditText(this).apply { hint = "Ссылка подписки или vless://..."; setText(sp.getString("url", "")) }
         val upd = Button(this).apply { text = "Обновить"; setOnClickListener { load() } }
         spin = Spinner(this)
+        dnsSpin = Spinner(this)
+        dnsSpin.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            listOf("DNS через VPN: Cloudflare 1.1.1.1", "DNS через VPN: Google 8.8.8.8", "Системный DNS (напрямую)"),
+        )
+        dnsSpin.setSelection(sp.getInt("dns", 0).coerceIn(0, 2))
         val ru = CheckBox(this).apply { text = "РФ-домены напрямую"; isChecked = true }
         val go = Button(this).apply { text = "Вкл / Выкл"; setOnClickListener { toggle(ru.isChecked) } }
         status = TextView(this)
-        listOf(url, upd, spin, ru, go, status).forEach { l.addView(it) }
+        listOf(url, upd, spin, dnsSpin, ru, go, status).forEach { l.addView(it) }
         setContentView(l)
         if (servers.isEmpty() && url.text.isNotEmpty()) load()
         Handler(Looper.getMainLooper()).post(object : Runnable { override fun run() { status.text = Main.state; status.postDelayed(this, 1000) } })
@@ -48,7 +55,9 @@ class MainActivity : Activity() {
             return
         }
         val srv = servers.getOrNull(spin.selectedItemPosition) ?: return
-        val cfg = Cfg.build(JSONObject(srv.toString()), ru)
+        val dnsMode = dnsSpin.selectedItemPosition
+        sp.edit().putInt("dns", dnsMode).apply()
+        val cfg = Cfg.build(JSONObject(srv.toString()), ru, dnsMode)
         val perm = VpnService.prepare(this)
         if (perm != null) {
             pendingCfg = cfg

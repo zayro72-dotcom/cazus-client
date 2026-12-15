@@ -2,18 +2,26 @@ package app.lite
 import org.json.*
 
 object Cfg {
-    fun build(out: JSONObject, ruDirect: Boolean): String {
+    fun build(out: JSONObject, ruDirect: Boolean, dnsMode: Int = 0): String {
         out.put("tag", "proxy")
         val rules = JSONArray()
             .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
             .put(JSONObject().put("ip_is_private", true).put("action", "route").put("outbound", "direct"))
         if (ruDirect) rules.put(JSONObject().put("domain_suffix", JSONArray(listOf("ru", "su", "xn--p1ai"))).put("action", "route").put("outbound", "direct"))
         val servers = JSONArray()
-            .put(JSONObject().put("type", "https").put("tag", "remote").put("server", "1.1.1.1").put("detour", "proxy"))
-            .put(JSONObject().put("type", "local").put("tag", "local"))
+        val dnsFinal: String
+        if (dnsMode == 2) {
+            servers.put(JSONObject().put("type", "local").put("tag", "local"))
+            dnsFinal = "local"
+        } else {
+            val dnsIp = if (dnsMode == 1) "8.8.8.8" else "1.1.1.1"
+            servers.put(JSONObject().put("type", "https").put("tag", "remote").put("server", dnsIp).put("detour", "proxy"))
+            servers.put(JSONObject().put("type", "local").put("tag", "local"))
+            dnsFinal = "remote"
+        }
         val dns = JSONObject()
             .put("servers", servers)
-            .put("final", "remote")
+            .put("final", dnsFinal)
             .put("strategy", "ipv4_only")
         val tun = JSONObject()
             .put("type", "tun")
