@@ -42,4 +42,28 @@ object Cfg {
             .put("route", route)
         return j.toString()
     }
+
+    // Конфиг без TUN: все ключи как отдельные outbounds + локальный Clash API для параллельного пинга.
+    fun buildPing(outbounds: List<JSONObject>, port: Int): String {
+        val outs = JSONArray()
+        for (o in outbounds) outs.put(o)
+        outs.put(JSONObject().put("type", "direct").put("tag", "direct"))
+        val dns = JSONObject()
+            .put("servers", JSONArray().put(JSONObject().put("type", "local").put("tag", "local")))
+            .put("final", "local")
+            .put("strategy", "ipv4_only")
+        val route = JSONObject()
+            .put("final", "direct")
+            .put("auto_detect_interface", true)
+            .put("default_domain_resolver", "local")
+        val experimental = JSONObject()
+            .put("clash_api", JSONObject().put("external_controller", "127.0.0.1:$port"))
+        return JSONObject()
+            .put("log", JSONObject().put("level", "warn"))
+            .put("dns", dns)
+            .put("outbounds", outs)
+            .put("route", route)
+            .put("experimental", experimental)
+            .toString()
+    }
 }

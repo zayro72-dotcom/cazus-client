@@ -29,9 +29,16 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private val bg = Color.rgb(250, 250, 250)
@@ -44,6 +51,7 @@ class MainActivity : Activity() {
 
     private val sp by lazy { getSharedPreferences("lite", Context.MODE_PRIVATE) }
     private val profiles = mutableListOf<JSONObject>()
+    private val pingViews = mutableMapOf<String, TextView>()
     private val dnsNames = listOf("Cloudflare 1.1.1.1", "Google 8.8.8.8", "Системный")
 
     private var selectedId = ""
@@ -198,8 +206,21 @@ class MainActivity : Activity() {
 
     // ---- list rendering ----
 
+    private fun pingColor(value: String): Int = when {
+        value.startsWith("✕") -> red
+        value.endsWith("мс") -> green
+        else -> muted
+    }
+
+    private fun showPing(id: String, value: String) {
+        val view = pingViews[id] ?: return
+        view.text = value
+        view.setTextColor(pingColor(value))
+    }
+
     private fun renderList() {
         listContainer.removeAllViews()
+        pingViews.clear()
         val hasKeys = profiles.any { (it.optJSONArray("keys")?.length() ?: 0) > 0 }
         if (!hasKeys) {
             val box = LinearLayout(this).apply {
@@ -269,14 +290,9 @@ class MainActivity : Activity() {
                     textSize = 11f
                     maxLines = 1
                     setPadding(dp(8), 0, dp(2), 0)
-                    setTextColor(
-                        when {
-                            ping.startsWith("✕") -> red
-                            ping.endsWith("мс") -> green
-                            else -> muted
-                        },
-                    )
+                    setTextColor(pingColor(ping))
                 }
+                pingViews[keyId] = pingView
                 val more = TextView(this).apply {
                     text = "⋯"
                     textSize = 22f
@@ -439,13 +455,14 @@ class MainActivity : Activity() {
             .setView(box)
             .setPositiveButton("Сохранить") { _, _ ->
                 var candidate = urlInput.text.toString().trim()
-                if (candidate.isNotEmpty() && !candidate.startsWith("http://") && !candidate.startsWith("https://")) {
+                if (candidate.startsWith("http://")) candidate = "https://" + candidate.removePrefix("http://")
+                if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
                     candidate = "https://$candidate"
                 }
                 if (candidate.isEmpty()) candidate = "https://ifconfig.me/ip"
                 val valid = runCatching {
                     val u = URL(candidate)
-                    (u.protocol == "http" || u.protocol == "https") && !u.host.isNullOrEmpty()
+                    u.protocol == "https" && !u.host.isNullOrEmpty()
                 }.getOrDefault(false)
                 if (valid) {
                     pingUrl = candidate
@@ -888,7 +905,7 @@ class MainActivity : Activity() {
             return
         }
         val target = PingTarget(key.optString("id"), key.optString("name", "Ключ"), key.optString("link"))
-        withVpnPermission { startPing(listOf(target)) }
+        startPing(listOf(target))
     }
 
     private fun pingAll() {
@@ -908,42 +925,62 @@ class MainActivity : Activity() {
             toast("Нет ключей")
             return
         }
-        withVpnPermission { startPing(targets) }
+        startPing(targets)
     }
 
     private fun startPing(targets: List<PingTarget>) {
         if (targets.isEmpty() || pinging) return
         val wasOn = Main.state == "on" || Main.state == "connecting"
         val restoreId = selectedId
-        val ru = ruDirect
-        val dns = dnsMode
         val checkUrl = pingUrl
         pinging = true
         pingStatus = if (targets.size == 1) "Пинг: ${targets[0].name}…" else "Пинг всех ключей…"
+        for (target in targets) {
+            findKey(target.id)?.put("ping", "…")
+            showPing(target.id, "…")
+        }
         Thread {
+            val results = ConcurrentHashMap<String, String>()
             try {
                 stopVpnBlocking()
-                for (target in targets) {
-                    updateKeyPing(target.id, "…")
+                val outbounds = mutableListOf<JSONObject>()
+                val tagged = mutableListOf<Pair<String, PingTarget>>()
+                for ((index, target) in targets.withIndex()) {
                     val obj = runCatching { Parser.link(target.link) }.getOrNull()
                     if (obj == null) {
-                        updateKeyPing(target.id, "✕")
+                        results[target.id] = "✕"
                         continue
                     }
-                    val cfg = runCatching { Cfg.build(obj, ru, dns) }.getOrNull()
-                    if (cfg == null) {
-                        updateKeyPing(target.id, "✕")
-                        continue
-                    }
-                    startVpn(cfg)
-                    if (!waitConnected(14000)) {
-                        updateKeyPing(target.id, "✕")
-                        stopVpnBlocking()
-                        continue
-                    }
-                    updateKeyPing(target.id, measurePing(checkUrl))
-                    stopVpnBlocking()
+                    val tag = "k$index"
+                    obj.put("tag", tag)
+                    outbounds.add(obj)
+                    tagged.add(tag to target)
                 }
+                if (outbounds.isNotEmpty()) {
+                    val port = findFreePort()
+                    val cfg = Cfg.buildPing(outbounds, port)
+                    startVpn(cfg)
+                    if (!waitClash(port, 16000)) {
+                        for ((_, target) in tagged) results[target.id] = "✕"
+                        stopVpnBlocking()
+                    } else {
+                        val pool = Executors.newFixedThreadPool(minOf(tagged.size, 8).coerceAtLeast(1))
+                        val latch = CountDownLatch(tagged.size)
+                        for ((tag, target) in tagged) {
+                            pool.execute {
+                                val value = clashDelay(port, tag, checkUrl)
+                                results[target.id] = value
+                                runOnUiThread { showPing(target.id, value) }
+                                latch.countDown()
+                            }
+                        }
+                        latch.await(20000, TimeUnit.MILLISECONDS)
+                        pool.shutdownNow()
+                        stopVpnBlocking()
+                    }
+                }
+            } catch (e: Throwable) {
+                runCatching { stopVpnBlocking() }
             } finally {
                 if (wasOn) {
                     val restore = findKey(restoreId) ?: firstKey()
@@ -954,51 +991,66 @@ class MainActivity : Activity() {
                 }
                 pinging = false
                 pingStatus = ""
-                runOnUiThread { updateStatus() }
+                runOnUiThread {
+                    for (target in targets) {
+                        val value = results[target.id] ?: "✕"
+                        findKey(target.id)?.put("ping", value)
+                        showPing(target.id, value)
+                    }
+                    save()
+                    updateStatus()
+                }
             }
         }.start()
     }
 
-    private fun measurePing(url: String): String {
-        return try {
-            val start = SystemClock.elapsedRealtime()
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "Lite/2.4")
-            conn.setRequestProperty("Connection", "close")
-            conn.requestMethod = "GET"
-            conn.responseCode
-            val ms = SystemClock.elapsedRealtime() - start
-            runCatching { conn.disconnect() }
-            "$ms мс"
-        } catch (e: Throwable) {
-            "✕"
-        }
+    private fun findFreePort(): Int = try {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    } catch (e: Throwable) {
+        19090
     }
 
-    private fun updateKeyPing(id: String, value: String) {
-        runOnUiThread {
-            val key = findKey(id) ?: return@runOnUiThread
-            key.put("ping", value)
-            save()
-            renderList()
-        }
-    }
-
-    private fun waitConnected(timeoutMs: Long): Boolean {
+    private fun waitClash(port: Int, timeoutMs: Long): Boolean {
         val end = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < end) {
-            if (Main.state == "on" && Main.tunOpen) return true
             if (Main.state.startsWith("Ошибка")) return false
             try {
-                Thread.sleep(100)
+                val conn = URL("http://127.0.0.1:$port/version").openConnection() as HttpURLConnection
+                conn.connectTimeout = 1000
+                conn.readTimeout = 1500
+                val code = conn.responseCode
+                runCatching { conn.disconnect() }
+                if (code == 200) return true
+            } catch (_: Throwable) {
+            }
+            try {
+                Thread.sleep(150)
             } catch (_: InterruptedException) {
                 return false
             }
         }
-        return Main.state == "on" && Main.tunOpen
+        return false
+    }
+
+    private fun clashDelay(port: Int, tag: String, url: String): String {
+        return try {
+            val encodedUrl = URLEncoder.encode(url, "UTF-8")
+            val encodedTag = URLEncoder.encode(tag, "UTF-8")
+            val conn = URL("http://127.0.0.1:$port/proxies/$encodedTag/delay?timeout=8000&url=$encodedUrl").openConnection() as HttpURLConnection
+            conn.connectTimeout = 4000
+            conn.readTimeout = 12000
+            val code = conn.responseCode
+            val body = (if (code == 200) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            runCatching { conn.disconnect() }
+            if (code == 200) {
+                val delay = JSONObject(body).optInt("delay", 0)
+                if (delay > 0) "$delay мс" else "✕"
+            } else {
+                "✕"
+            }
+        } catch (e: Throwable) {
+            "✕"
+        }
     }
 
     private fun stopVpnBlocking() {

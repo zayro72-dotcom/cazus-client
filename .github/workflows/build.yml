@@ -21,7 +21,7 @@ jobs:
           cd sb
           make lib_install
           export PATH=$PATH:$(go env GOPATH)/bin
-          go run ./cmd/internal/build_libbox -target android -platform android/arm64
+          go run ./cmd/internal/build_libbox -target android -platform android
           mkdir -p ../app/libs
           cp libbox.aar ../app/libs/
       - uses: gradle/actions/setup-gradle@v4
