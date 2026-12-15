@@ -35,7 +35,7 @@ object Cfg {
             .put("auto_detect_interface", true)
             .put("default_domain_resolver", "local")
         val j = JSONObject()
-            .put("log", JSONObject().put("level", "debug"))
+            .put("log", JSONObject().put("level", "warn"))
             .put("dns", dns)
             .put("inbounds", JSONArray().put(tun))
             .put("outbounds", JSONArray().put(out).put(JSONObject().put("type", "direct").put("tag", "direct")))

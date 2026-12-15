@@ -118,9 +118,6 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         o.setWorkingPath(d)
         o.setTempPath(cacheDir.absolutePath)
         o.setFixAndroidStack(true)
-        o.setLogMaxLines(3000)
-        o.setDebug(true)
-        o.setCrashReportSource("Lite")
         Libbox.setup(o)
         protocolReady = true
     }
@@ -162,13 +159,12 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     private fun stopVpn(userStop: Boolean) {
         stopping = true
         starting = false
-        if (userStop) Main.state = "off"
         Thread {
             closeBox()
-            if (userStop) Main.state = "off"
             Handler(Looper.getMainLooper()).post {
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 stopSelf()
+                if (userStop) Main.state = "off"
             }
         }.start()
     }
@@ -216,12 +212,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun triggerNativeCrash() {}
 
-    override fun writeDebugMessage(message: String?) {
-        if (message != null) {
-            Log.d("sing-box", message)
-            Main.addLog(message)
-        }
-    }
+    override fun writeDebugMessage(message: String?) {}
 
     override fun connectSSHAgent(): Int = -1
 
@@ -611,20 +602,4 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
 object Main {
     @Volatile var state = "off"
     @Volatile var tunOpen = false
-    @Volatile var activeServer = ""
-    @Volatile var dnsLabel = ""
-    private val logs = ArrayDeque<String>()
-
-    fun addLog(line: String) {
-        synchronized(logs) {
-            logs.addLast(line)
-            while (logs.size > 600) logs.removeFirst()
-        }
-    }
-
-    fun logsText(): String = synchronized(logs) { logs.joinToString("\n") }
-
-    fun clearLogs() {
-        synchronized(logs) { logs.clear() }
-    }
 }

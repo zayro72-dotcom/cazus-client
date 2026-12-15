@@ -1,24 +1,59 @@
 package app.lite
+
 import android.util.Base64
-import org.json.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.net.URLDecoder
 
 object Parser {
-    fun b64(s: String) = String(Base64.decode(s.trim().replace('-', '+').replace('_', '/'), Base64.DEFAULT))
+    private val supported = setOf("vless", "vmess", "trojan", "ss", "hy2", "hysteria2", "tuic")
 
-    // Подписка: base64-список ссылок или просто список строк
-    fun subscription(text: String): List<JSONObject> {
-        val body = if (text.contains("://")) text else runCatching { b64(text) }.getOrDefault(text)
-        return body.lines().mapNotNull { runCatching { link(it.trim()) }.getOrNull() }
+    fun b64(s: String): String {
+        var t = s.trim().replace(Regex("\\s+"), "").replace('-', '+').replace('_', '/')
+        while (t.length % 4 != 0) t += "="
+        return String(Base64.decode(t, Base64.DEFAULT))
+    }
+
+    fun fetch(urlText: String): String {
+        val c = URL(urlText).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 15000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", "Lite/2.4")
+        try {
+            val code = c.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            return c.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    // Возвращает список валидных ссылок из одиночного ключа, списка ссылок или base64-подписки.
+    fun links(text: String): List<String> {
+        val normalized = text.trim()
+        if (normalized.isEmpty()) return emptyList()
+        val body = if (normalized.contains("://")) normalized else runCatching { b64(normalized) }.getOrDefault(normalized)
+        return body.lineSequence()
+            .map { it.trim() }
+            .filter { line ->
+                val scheme = line.substringBefore("://", "").lowercase()
+                scheme in supported && line.contains("://")
+            }
+            .filter { line -> runCatching { link(line) != null }.getOrDefault(false) }
+            .toList()
     }
 
     private fun q(u: URI): Map<String, String> = (u.rawQuery ?: "").split("&").filter { it.contains("=") }
         .associate { it.substringBefore("=") to URLDecoder.decode(it.substringAfter("="), "UTF-8") }
 
     private fun tls(p: Map<String, String>, host: String, sec: String?): JSONObject? {
-        if (sec != "tls" && sec != "reality") return JSONObject().takeIf { false }
-        val t = JSONObject().put("enabled", true).put("server_name", p["sni"] ?: p["host"] ?: host)
+        if (sec != "tls" && sec != "reality") return null
+        val sni = listOf(p["sni"], p["host"]).firstOrNull { !it.isNullOrBlank() } ?: host
+        val t = JSONObject().put("enabled", true).put("server_name", sni)
         p["alpn"]?.let { t.put("alpn", JSONArray(it.split(","))) }
         if (p["allowInsecure"] == "1" || p["insecure"] == "1") t.put("insecure", true)
         val fp = p["fp"]
@@ -35,38 +70,73 @@ object Parser {
     }
 
     fun link(l: String): JSONObject? {
-        val scheme = l.substringBefore("://")
+        val scheme = l.substringBefore("://").lowercase()
         if (scheme == "vmess") {
             val j = JSONObject(b64(l.substringAfter("://")))
             val o = JSONObject().put("type", "vmess").put("tag", j.optString("ps", "vmess"))
-                .put("server", j.getString("add")).put("server_port", j.get("port").toString().toInt())
-                .put("uuid", j.getString("id")).put("security", j.optString("scy", "auto")).put("alter_id", j.optString("aid", "0").toInt())
-            val p = mapOf("type" to j.optString("net"), "path" to j.optString("path"), "host" to j.optString("host"), "sni" to j.optString("sni"))
-            if (j.optString("tls") == "tls") o.put("tls", tls(p, j.getString("add"), "tls"))
+                .put("server", j.getString("add")).put("server_port", j.get("port").toString().toIntOrNull() ?: 443)
+                .put("uuid", j.getString("id")).put("security", j.optString("scy", "auto"))
+                .put("alter_id", j.optString("aid", "0").toIntOrNull() ?: 0)
+            val p = mapOf(
+                "type" to j.optString("net"),
+                "path" to j.optString("path"),
+                "host" to j.optString("host"),
+                "sni" to j.optString("sni"),
+            )
+            if (j.optString("tls") == "tls") tls(p, j.getString("add"), "tls")?.let { o.put("tls", it) }
             transport(p)?.let { o.put("transport", it) }
             return o
         }
         if (scheme == "ss") {
-            val u = URI(l.replace("#", "#"))
-            val name = URLDecoder.decode(u.rawFragment ?: "ss", "UTF-8")
-            val ui = u.rawUserInfo ?: b64(u.host).also { }
-            val (m, pw) = (if (u.rawUserInfo != null) b64(URLDecoder.decode(ui, "UTF-8")) else ui).split(":", limit = 2)
-            return JSONObject().put("type", "shadowsocks").put("tag", name).put("server", u.host).put("server_port", u.port).put("method", m).put("password", pw)
+            val raw = l.substringAfter("://").substringBefore("?")
+            val name = runCatching { URLDecoder.decode(l.substringAfter("#", "ss"), "UTF-8") }.getOrDefault("ss").ifEmpty { "ss" }
+            val body = raw.substringBefore("#").trimEnd('/')
+            var userInfo = body.substringBefore("@")
+            var hostPort = body.substringAfter("@", "")
+            if (hostPort.isEmpty()) {
+                // legacy формат: ss://base64(method:password@host:port)
+                val decoded = b64(body)
+                userInfo = decoded.substringBeforeLast("@")
+                hostPort = decoded.substringAfterLast("@")
+            } else if (!userInfo.contains(":")) {
+                userInfo = runCatching { b64(userInfo) }.getOrDefault(userInfo)
+            }
+            val method = userInfo.substringBefore(":", "")
+            val password = userInfo.substringAfter(":", "")
+            val host = hostPort.substringBeforeLast(":")
+            val port = hostPort.substringAfterLast(":").toIntOrNull() ?: return null
+            return JSONObject().put("type", "shadowsocks").put("tag", name)
+                .put("server", host).put("server_port", port).put("method", method).put("password", password)
         }
-        val u = URI(l); val p = q(u)
-        val name = URLDecoder.decode(u.rawFragment ?: u.host, "UTF-8")
-        val o = JSONObject().put("tag", name).put("server", u.host).put("server_port", u.port)
-        val user = URLDecoder.decode(u.rawUserInfo ?: "", "UTF-8")
+        val u = runCatching { URI(l) }.getOrNull() ?: return null
+        val p = q(u)
+        val host = u.host ?: return null
+        val port = u.port.takeIf { it > 0 } ?: 443
+        val name = runCatching { URLDecoder.decode(u.rawFragment ?: host, "UTF-8") }.getOrDefault(host).ifEmpty { host }
+        val o = JSONObject().put("tag", name).put("server", host).put("server_port", port)
+        val user = runCatching { URLDecoder.decode(u.rawUserInfo ?: "", "UTF-8") }.getOrDefault(u.rawUserInfo ?: "")
         when (scheme) {
-            "vless" -> { o.put("type", "vless").put("uuid", user); p["flow"]?.let { o.put("flow", it) }
-                tls(p, u.host, p["security"])?.let { o.put("tls", it) }; transport(p)?.let { o.put("transport", it) } }
-            "trojan" -> { o.put("type", "trojan").put("password", user)
-                o.put("tls", tls(p, u.host, p["security"] ?: "tls")); transport(p)?.let { o.put("transport", it) } }
-            "hy2", "hysteria2" -> { o.put("type", "hysteria2").put("password", user)
-                o.put("tls", tls(p, u.host, "tls"))
-                p["obfs"]?.let { o.put("obfs", JSONObject().put("type", it).put("password", p["obfs-password"] ?: "")) } }
-            "tuic" -> { o.put("type", "tuic").put("uuid", user.substringBefore(":")).put("password", user.substringAfter(":", ""))
-                o.put("congestion_control", p["congestion_control"] ?: "bbr"); o.put("tls", tls(p, u.host, "tls")) }
+            "vless" -> {
+                o.put("type", "vless").put("uuid", user)
+                p["flow"]?.let { o.put("flow", it) }
+                tls(p, host, p["security"] ?: "none")?.let { o.put("tls", it) }
+                transport(p)?.let { o.put("transport", it) }
+            }
+            "trojan" -> {
+                o.put("type", "trojan").put("password", user)
+                tls(p, host, p["security"] ?: "tls")?.let { o.put("tls", it) }
+                transport(p)?.let { o.put("transport", it) }
+            }
+            "hy2", "hysteria2" -> {
+                o.put("type", "hysteria2").put("password", user)
+                tls(p, host, "tls")?.let { o.put("tls", it) }
+                p["obfs"]?.let { o.put("obfs", JSONObject().put("type", it).put("password", p["obfs-password"] ?: "")) }
+            }
+            "tuic" -> {
+                o.put("type", "tuic").put("uuid", user.substringBefore(":")).put("password", user.substringAfter(":", ""))
+                o.put("congestion_control", p["congestion_control"] ?: "bbr")
+                tls(p, host, "tls")?.let { o.put("tls", it) }
+            }
             else -> return null
         }
         return o
