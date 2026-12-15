@@ -1,29 +1,72 @@
 name: build
 on: workflow_dispatch
 jobs:
-  apk:
+  libbox:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android/arm64
+            abi: arm64-v8a
+          - platform: android/arm
+            abi: armeabi-v7a
+          - platform: android/amd64
+            abi: x86_64
+          - platform: android/386
+            abi: x86
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: 17}
       - uses: actions/setup-go@v5
         with: {go-version: '1.26.11'}
       - uses: nttld/setup-ndk@v1
         id: setup-ndk
         with: {ndk-version: r28}
-      - name: Build libbox
+      - name: Build libbox (${{ matrix.abi }})
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          GOFLAGS: -p=1
         run: |
           set -e
           git clone --depth 1 --branch v1.14.9 https://github.com/SagerNet/sing-box sb
           cd sb
           make lib_install
           export PATH=$PATH:$(go env GOPATH)/bin
-          go run ./cmd/internal/build_libbox -target android -platform android
-          mkdir -p ../app/libs
-          cp libbox.aar ../app/libs/
+          go run ./cmd/internal/build_libbox -target android -platform ${{ matrix.platform }}
+          mkdir -p ../out
+          cp libbox.aar ../out/libbox-${{ matrix.abi }}.aar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libbox-${{ matrix.abi }}
+          path: out/libbox-${{ matrix.abi }}.aar
+
+  apk:
+    needs: libbox
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: actions/download-artifact@v4
+        with: {path: aars}
+      - name: Merge libbox AARs
+        run: |
+          set -e
+          rm -rf merged libbox.aar
+          mkdir -p merged
+          unzip -q -o aars/libbox-arm64-v8a/libbox-arm64-v8a.aar -d merged
+          rm -rf merged/jni
+          mkdir -p merged/jni
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            rm -rf "tmp-$abi" && mkdir -p "tmp-$abi"
+            unzip -q -o "aars/libbox-$abi/libbox-$abi.aar" -d "tmp-$abi"
+            mkdir -p "merged/jni/$abi"
+            cp -r "tmp-$abi/jni/$abi/." "merged/jni/$abi/"
+          done
+          (cd merged && zip -qr ../libbox.aar .)
+          mkdir -p app/libs
+          cp libbox.aar app/libs/libbox.aar
+          unzip -l app/libs/libbox.aar | grep jni
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
       - run: gradle :app:assembleRelease --no-daemon
