@@ -4,7 +4,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "app.lite"; minSdk = 24; targetSdk = 34
-        versionCode = 3; versionName = "2.1"
+        versionCode = 5; versionName = "2.3"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes { release {

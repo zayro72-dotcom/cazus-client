@@ -119,6 +119,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         o.setTempPath(cacheDir.absolutePath)
         o.setFixAndroidStack(true)
         o.setLogMaxLines(3000)
+        o.setDebug(true)
         o.setCrashReportSource("Lite")
         Libbox.setup(o)
         protocolReady = true
@@ -185,6 +186,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         if (s != null) runCatching { s.closeService() }
         if (pfd != null) runCatching { pfd.close() }
         if (s != null) runCatching { s.close() }
+        Main.tunOpen = false
     }
 
     override fun onRevoke() {
@@ -215,7 +217,10 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     override fun triggerNativeCrash() {}
 
     override fun writeDebugMessage(message: String?) {
-        if (message != null) Log.d("sing-box", message)
+        if (message != null) {
+            Log.d("sing-box", message)
+            Main.addLog(message)
+        }
     }
 
     override fun connectSSHAgent(): Int = -1
@@ -269,12 +274,12 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
             }
         }
         if (!hasDns) b.addDnsServer("172.19.0.2")
-        runCatching { b.addDisallowedApplication(packageName) }
         if (Build.VERSION.SDK_INT >= 29) runCatching { b.setMetered(false) }
         synchronized(lock) {
             runCatching { tun?.close() }
             val pfd = b.establish() ?: error("VPN permission denied")
             tun = pfd
+            Main.tunOpen = true
             return pfd.fd
         }
     }
@@ -603,4 +608,23 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     }
 }
 
-object Main { @Volatile var state = "off" }
+object Main {
+    @Volatile var state = "off"
+    @Volatile var tunOpen = false
+    @Volatile var activeServer = ""
+    @Volatile var dnsLabel = ""
+    private val logs = ArrayDeque<String>()
+
+    fun addLog(line: String) {
+        synchronized(logs) {
+            logs.addLast(line)
+            while (logs.size > 600) logs.removeFirst()
+        }
+    }
+
+    fun logsText(): String = synchronized(logs) { logs.joinToString("\n") }
+
+    fun clearLogs() {
+        synchronized(logs) { logs.clear() }
+    }
+}
