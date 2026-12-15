@@ -1,0 +1,27 @@
+name: build
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -qo lite-vpn.zip 'p/*'
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.23'}
+      - name: Build libbox
+        run: |
+          cd p
+          git clone --depth 1 --branch v1.11.4 https://github.com/SagerNet/sing-box sb
+          cd sb
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.4
+          export PATH=$PATH:$(go env GOPATH)/bin
+          go run ./cmd/internal/build_libbox -target android
+          cp libbox.aar ../app/libs/
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - run: cd p && gradle :app:assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: apk, path: p/app/build/outputs/apk/release/*.apk}
