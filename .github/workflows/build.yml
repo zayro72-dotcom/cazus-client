@@ -51,26 +51,27 @@ jobs:
         with: {distribution: temurin, java-version: 17}
       - uses: actions/download-artifact@v4
         with: {path: aars}
-      - name: Merge libbox AARs
+      - name: Prepare libbox
         run: |
           set -e
-          rm -rf merged libbox.aar
-          mkdir -p merged
-          unzip -q -o aars/libbox-arm64-v8a/libbox-arm64-v8a.aar -d merged
-          rm -rf merged/jni
-          mkdir -p merged/jni
+          mkdir -p app/libs app/src/main/jniLibs
+          # Java-часть (classes.jar + манифест) берём из arm64 AAR, нативные библиотеки убираем
+          cp aars/libbox-arm64-v8a/libbox-arm64-v8a.aar app/libs/libbox.aar
+          zip -q -d app/libs/libbox.aar 'jni/*' || true
+          # Нативные библиотеки всех ABI кладём в jniLibs обычным способом
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
-            rm -rf "tmp-$abi" && mkdir -p "tmp-$abi"
+            rm -rf "tmp-$abi"
+            mkdir -p "tmp-$abi"
             unzip -q -o "aars/libbox-$abi/libbox-$abi.aar" -d "tmp-$abi"
-            mkdir -p "merged/jni/$abi"
-            cp -r "tmp-$abi/jni/$abi/." "merged/jni/$abi/"
+            mkdir -p "app/src/main/jniLibs/$abi"
+            cp "tmp-$abi/jni/$abi/libbox.so" "app/src/main/jniLibs/$abi/libbox.so"
           done
-          (cd merged && zip -qr ../libbox.aar .)
-          mkdir -p app/libs
-          cp libbox.aar app/libs/libbox.aar
-          unzip -l app/libs/libbox.aar | grep jni
+          echo "--- libbox.aar ---"
+          unzip -l app/libs/libbox.aar
+          echo "--- jniLibs ---"
+          ls -l app/src/main/jniLibs/*/libbox.so
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
-      - run: gradle :app:assembleRelease --no-daemon
+      - run: gradle :app:assembleRelease --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with: {name: apk, path: app/build/outputs/apk/release/*.apk}
