@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.VpnService
@@ -50,13 +51,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
-    private val bg = Color.rgb(250, 250, 250)
-    private val ink = Color.rgb(20, 20, 20)
-    private val muted = Color.rgb(128, 128, 128)
-    private val line = Color.rgb(232, 232, 232)
-    private val soft = Color.rgb(239, 239, 239)
-    private val green = Color.rgb(24, 140, 66)
-    private val red = Color.rgb(200, 55, 55)
+    private val bg = Color.parseColor("#c9c1c1")
+    private val ink = Color.rgb(18, 16, 16)
+    private val muted = Color.rgb(88, 82, 82)
+    private val line = Color.rgb(176, 168, 168)
+    private val soft = Color.rgb(222, 216, 216)
+    private val green = Color.rgb(20, 110, 52)
+    private val red = Color.rgb(165, 38, 38)
 
     private val sp by lazy { getSharedPreferences("lite", Context.MODE_PRIVATE) }
     private val store by lazy { Store(this) }
@@ -95,7 +96,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        window.setBackgroundDrawable(ColorDrawable(bg))
         window.statusBarColor = bg
+        window.navigationBarColor = bg
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         load()
@@ -139,7 +142,7 @@ class MainActivity : Activity() {
         }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val title = TextView(this).apply {
-            text = "Lite"
+            text = "Cazus VPN"
             textSize = 22f
             setTextColor(ink)
             typeface = Typeface.DEFAULT_BOLD
@@ -1236,7 +1239,7 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/json"
-            putExtra(Intent.EXTRA_TITLE, "lite-profiles.json")
+            putExtra(Intent.EXTRA_TITLE, "cazus-profiles.json")
         }
         runCatching { startActivityForResult(intent, REQ_EXPORT) }
             .onFailure { toast("Нет файлового менеджера") }
@@ -1258,7 +1261,7 @@ class MainActivity : Activity() {
 
     private fun writeExport(uri: Uri) {
         val body = JSONObject()
-            .put("app", "lite")
+            .put("app", "cazus")
             .put("version", 1)
             .put("exported", System.currentTimeMillis())
             .put("profiles", JSONArray().also { arr -> profiles.forEach { arr.put(it) } })
