@@ -46,7 +46,6 @@ android {
     lint {
         // Замечания линтера печатаем в лог, но сборку из-за них не останавливаем.
         abortOnError = false
-        checkReleaseBuilds = false
     }
 }
 dependencies {

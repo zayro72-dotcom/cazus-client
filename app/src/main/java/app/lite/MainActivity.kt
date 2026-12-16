@@ -55,7 +55,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
     private val bg = Color.parseColor("#E9E5E0")
