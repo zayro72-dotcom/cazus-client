@@ -10,7 +10,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "app.lite"; minSdk = 24; targetSdk = 34
-        versionCode = 14; versionName = "3.2"
+        versionCode = 15; versionName = "3.3"
     }
     signingConfigs {
         if (hasKeystore) {
@@ -37,7 +37,7 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
     buildTypes { release {
-        isMinifyEnabled = true; isShrinkResources = false
+        isMinifyEnabled = true; isShrinkResources = true
         proguardFiles("proguard-rules.pro")
         signingConfig = if (hasKeystore) signingConfigs.getByName("lite") else signingConfigs.getByName("debug")
     } }

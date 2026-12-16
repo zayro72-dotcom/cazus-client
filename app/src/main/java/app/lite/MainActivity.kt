@@ -45,6 +45,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
@@ -116,7 +117,7 @@ class MainActivity : Activity() {
 
     private val sp by lazy { getSharedPreferences("lite", Context.MODE_PRIVATE) }
     private val store by lazy { Store(this) }
-    private val profiles = mutableListOf<JSONObject>()
+    private val profiles: MutableList<JSONObject> get() = Data.profiles
     private val pingViews = mutableMapOf<String, TextView>()
     private val keyDots = mutableMapOf<String, View>()
     private val collapsedProfiles = mutableSetOf<String>()
@@ -155,6 +156,40 @@ class MainActivity : Activity() {
 
     // Список рисуется порциями: сначала первая, остальные — по кадрам.
     private var renderGen = 0
+
+    private var saveScheduled = false
+    private val saveRunnable = Runnable { flushSaveNow() }
+
+    // Поиск запускается не на каждую букву, а через короткую паузу.
+    private val searchRunnable = Runnable { renderList() }
+
+    // Индекс id → ключ/профиль: поиск за O(1) вместо перебора всех ключей.
+    private val keyById = HashMap<String, JSONObject>()
+    private val profileByKeyId = HashMap<String, JSONObject>()
+    private var indexValid = false
+
+    // Кэш нижнего регистра для поиска по ключам.
+    private val lowerCache = HashMap<String, Pair<String, String>>()
+
+    // Кэш DNS: хост → адрес, чтобы в пинг не попадало время резолва.
+    private val dnsCache = ConcurrentHashMap<String, Resolved>()
+
+    // Тикер статуса: работает, только пока идёт «Подключение…» или пинг.
+    private var tickerRunning = false
+    private val ticker = object : Runnable {
+        override fun run() {
+            updateStatus()
+            if (needsTicker()) {
+                statusText.postDelayed(this, 500)
+            } else {
+                tickerRunning = false
+            }
+        }
+    }
+    private var lastStatusTone = Int.MIN_VALUE
+    private var lastSelectedDotColor = Int.MIN_VALUE
+
+    private data class Resolved(val address: InetAddress, val at: Long)
 
     // Сохранение уходит в отдельный поток: при больших профилях не подвешивает UI.
     private val saveLock = Any()
@@ -208,19 +243,17 @@ class MainActivity : Activity() {
         }
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = flags
-        load()
+        loadPrefs()
         buildUi()
-        renderList()
         updateStatus()
-        if (pingOnStart) {
-            connectBtn.postDelayed({ if (!isFinishing && firstKey() != null) pingAll() }, 1500)
-        }
-        Handler(Looper.getMainLooper()).post(object : Runnable {
-            override fun run() {
-                updateStatus()
-                statusText.postDelayed(this, 500)
-            }
-        })
+        loadData()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Сервис сообщает о смене состояния (подключено/ошибка) через Main.listener.
+        Main.listener = { if (!isFinishing) updateStatus() }
+        updateStatus()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -347,10 +380,10 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val value = s?.toString().orEmpty()
-                    if (value != query) {
-                        query = value
-                        renderList()
-                    }
+                    if (value == query) return
+                    query = value
+                    uiHandler.removeCallbacks(searchRunnable)
+                    uiHandler.postDelayed(searchRunnable, 180)
                 }
             })
         }
@@ -406,7 +439,7 @@ class MainActivity : Activity() {
 
     // ---- хранение ----
 
-    private fun load() {
+    private fun loadPrefs() {
         dnsMode = sp.getInt("dns", 0).coerceIn(0, 2)
         ruDirect = sp.getBoolean("ru", true)
         selectedId = sp.getString("selected", "") ?: ""
@@ -428,23 +461,69 @@ class MainActivity : Activity() {
         val collapsed = sp.getStringSet("collapsed", emptySet()) ?: emptySet()
         collapsedProfiles.clear()
         collapsedProfiles.addAll(collapsed)
-
-        // Раньше профили лежали в SharedPreferences — переносим в зашифрованный файл.
-        val legacy = sp.getString("profiles", "")
-        val raw = store.load() ?: legacy
-        if (!raw.isNullOrBlank()) runCatching {
-            val arr = JSONArray(raw)
-            profiles.clear()
-            for (i in 0 until arr.length()) profiles.add(arr.getJSONObject(i))
-        }
-        if (!legacy.isNullOrBlank()) {
-            store.save(raw ?: legacy)
-            sp.edit().remove("profiles").apply()
-        }
-        ensureSelection()
     }
 
+    // Профили читаются один раз за процесс: при смене темы Activity пересоздаётся,
+    // но список уже в памяти, поэтому экран появляется мгновенно.
+    private fun loadData() {
+        val coldStart = !Data.loaded
+        if (!coldStart) {
+            invalidateIndex()
+            ensureSelection()
+            renderList()
+            updateStatus()
+            return
+        }
+        listContainer.removeAllViews()
+        listContainer.addView(
+            TextView(this).apply {
+                text = "Загрузка…"
+                textSize = 14f
+                setTextColor(muted)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(60), 0, 60)
+            },
+        )
+        Thread {
+            // Раньше профили лежали в SharedPreferences — переносим в зашифрованный файл.
+            val legacy = sp.getString("profiles", "")
+            val raw = store.load() ?: legacy
+            val list = mutableListOf<JSONObject>()
+            if (!raw.isNullOrBlank()) {
+                runCatching {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) list.add(arr.getJSONObject(i))
+                }
+            }
+            if (!legacy.isNullOrBlank()) {
+                store.save(raw ?: legacy)
+                sp.edit().remove("profiles").apply()
+            }
+            Data.setLoaded(list)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                invalidateIndex()
+                ensureSelection()
+                renderList()
+                updateStatus()
+                if (pingOnStart) {
+                    connectBtn.postDelayed({ if (!isFinishing && Data.loaded && firstKey() != null) pingAll() }, 1500)
+                }
+            }
+        }.start()
+    }
+
+    // Сохранение склеивается: серия быстрых действий пишется один раз через 300 мс.
     private fun save() {
+        invalidateIndex()
+        if (saveScheduled) return
+        saveScheduled = true
+        uiHandler.postDelayed(saveRunnable, 300)
+    }
+
+    private fun flushSaveNow() {
+        uiHandler.removeCallbacks(saveRunnable)
+        saveScheduled = false
         val arr = JSONArray()
         profiles.forEach { arr.put(it) }
         val text = arr.toString()
@@ -500,8 +579,18 @@ class MainActivity : Activity() {
         else -> Int.MAX_VALUE - 2
     }
 
-    private fun matches(key: JSONObject, q: String): Boolean =
-        key.optString("name").lowercase().contains(q) || key.optString("link").lowercase().contains(q)
+    private fun matches(key: JSONObject, q: String): Boolean {
+        val id = key.optString("id")
+        val cached = lowerCache[id]
+        val pair = if (cached != null) {
+            cached
+        } else {
+            val fresh = key.optString("name").lowercase() to key.optString("link").lowercase()
+            lowerCache[id] = fresh
+            fresh
+        }
+        return pair.first.contains(q) || pair.second.contains(q)
+    }
 
     private fun orderedKeys(keys: JSONArray): MutableList<JSONObject> {
         val list = mutableListOf<JSONObject>()
@@ -529,6 +618,7 @@ class MainActivity : Activity() {
         listContainer.removeAllViews()
         pingViews.clear()
         keyDots.clear()
+        lastSelectedDotColor = Int.MIN_VALUE
         val hasKeys = profiles.any { (it.optJSONArray("keys")?.length() ?: 0) > 0 }
         searchRow.visibility = if (hasKeys) View.VISIBLE else View.GONE
         if (!hasKeys) {
@@ -856,6 +946,8 @@ class MainActivity : Activity() {
         isFocusable = true
     }
 
+    private fun needsTicker(): Boolean = Main.state == "connecting" || pinging
+
     private fun updateStatus() {
         if (!::statusText.isInitialized || !::connectBtn.isInitialized || !::statusDot.isInitialized) return
         val state = Main.state
@@ -876,7 +968,11 @@ class MainActivity : Activity() {
             else -> muted
         }
         statusText.setTextColor(tone)
-        statusDot.background = dotBg(true, tone)
+        // Фон точки пересоздаём только при реальной смене цвета.
+        if (tone != lastStatusTone) {
+            lastStatusTone = tone
+            statusDot.background = dotBg(true, tone)
+        }
 
         val buttonState = when {
             state == "on" -> "on"
@@ -907,7 +1003,17 @@ class MainActivity : Activity() {
         }
 
         // Точка выбранного ключа становится зелёной, когда туннель поднят.
-        keyDots[selectedId]?.background = dotBg(true, if (buttonState == "on") green else ink)
+        val dotColor = if (buttonState == "on") green else ink
+        if (dotColor != lastSelectedDotColor) {
+            lastSelectedDotColor = dotColor
+            keyDots[selectedId]?.background = dotBg(true, dotColor)
+        }
+
+        // Пока идёт анимация или пинг — тикаем; в покое таймер не крутится.
+        if (needsTicker() && !tickerRunning) {
+            tickerRunning = true
+            statusText.postDelayed(ticker, 500)
+        }
     }
 
     // ---- меню ----
@@ -927,6 +1033,10 @@ class MainActivity : Activity() {
         popup.menu.add(0, 7, 7, "Импорт профилей")
         popup.menu.add(0, 8, 8, "Настройки")
         popup.setOnMenuItemClickListener { item ->
+            if (!Data.loaded) {
+                toast("Загрузка…")
+                return@setOnMenuItemClickListener true
+            }
             when (item.itemId) {
                 1 -> pingAll()
                 2 -> refreshAllProfiles()
@@ -1482,6 +1592,10 @@ class MainActivity : Activity() {
     // ---- добавление ключа ----
 
     private fun showAddDialog() {
+        if (!Data.loaded) {
+            toast("Загрузка…")
+            return
+        }
         if (pinging) {
             toast("Идёт проверка…")
             return
@@ -1588,7 +1702,9 @@ class MainActivity : Activity() {
                 renderList()
                 toast("Ключ добавлен")
             } else {
-                val profile = newProfile(nextProfileName(), text, links)
+                // Вставленный текст не храним в профиле: все ссылки уже лежат в ключах,
+                // иначе файл и память пухнут вдвое.
+                val profile = newProfile(nextProfileName(), "", links)
                 profiles.add(profile)
                 collapsedProfiles.remove(profile.optString("id"))
                 ensureSelection()
@@ -1631,6 +1747,7 @@ class MainActivity : Activity() {
             )
             added++
         }
+        invalidateIndex()
         return added
     }
 
@@ -1696,6 +1813,8 @@ class MainActivity : Activity() {
         }
         profile.put("keys", fresh)
         profile.put("updatedAt", System.currentTimeMillis())
+        lowerCache.clear()
+        invalidateIndex()
     }
 
     private fun refreshProfileOfKey(keyId: String) {
@@ -1706,7 +1825,7 @@ class MainActivity : Activity() {
         val profile = findProfileOfKey(keyId) ?: return
         val source = profile.optString("source")
         if (source.isBlank()) {
-            toast("Одиночный ключ уже актуален")
+            toast("Нет ссылки для обновления")
             return
         }
         toast("Обновление…")
@@ -1801,6 +1920,7 @@ class MainActivity : Activity() {
             if (k.optString("id") != id) fresh.put(k)
         }
         profile.put("keys", fresh)
+        invalidateIndex()
         if (fresh.length() == 0) profiles.remove(profile)
         if (expandedId == id) expandedId = ""
         if (selectedId == id) {
@@ -1850,6 +1970,7 @@ class MainActivity : Activity() {
         }
         val emptyProfiles = profiles.filter { (it.optJSONArray("keys")?.length() ?: 0) == 0 }
         profiles.removeAll(emptyProfiles)
+        invalidateIndex()
         if (selectedId in removedIds) {
             selectedId = firstKey()?.optString("id") ?: ""
             if (Main.state == "on" || Main.state == "connecting") {
@@ -1890,6 +2011,7 @@ class MainActivity : Activity() {
             }
         }
         profiles.remove(profile)
+        invalidateIndex()
         collapsedProfiles.remove(profile.optString("id"))
         if (selectedDeleted) {
             selectedId = firstKey()?.optString("id") ?: ""
@@ -2025,6 +2147,7 @@ class MainActivity : Activity() {
                 added++
             }
         }
+        invalidateIndex()
         return added
     }
 
@@ -2059,6 +2182,10 @@ class MainActivity : Activity() {
     }
 
     private fun toggleConnection() {
+        if (!Data.loaded) {
+            toast("Загрузка…")
+            return
+        }
         if (pinging) {
             toast("Идёт проверка…")
             return
@@ -2108,8 +2235,10 @@ class MainActivity : Activity() {
         }
     }
 
-    // Уходя с экрана, ждём фоновую запись профилей (обычно это единицы мс).
+    // Уходя с экрана, дописываем отложенное сохранение и ждём фоновую запись.
     override fun onPause() {
+        Main.listener = null
+        if (saveScheduled) flushSaveNow()
         super.onPause()
         flushSave(800)
     }
@@ -2184,6 +2313,16 @@ class MainActivity : Activity() {
         startPing(targets)
     }
 
+    // Хост резолвится один раз и кэшируется: в замер пинга попадает только TCP-хендшейк.
+    private fun resolveHost(host: String): InetAddress? {
+        val now = SystemClock.elapsedRealtime()
+        val cached = dnsCache[host]
+        if (cached != null && now - cached.at < 5 * 60 * 1000L) return cached.address
+        val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return null
+        dnsCache[host] = Resolved(address, now)
+        return address
+    }
+
     // Пинг — обычное TCP-соединение с сервером ключа: не требует запуска ядра,
     // поэтому не выключает VPN и не зависит от Clash API.
     private fun tcpPing(link: String, timeout: Int): String {
@@ -2191,11 +2330,12 @@ class MainActivity : Activity() {
         val host = parsed.optString("server")
         val port = parsed.optInt("server_port", 0)
         if (host.isEmpty() || port <= 0) return "✕"
+        val address = resolveHost(host) ?: return "✕"
         val start = SystemClock.elapsedRealtime()
         return try {
             Socket().use { socket ->
                 socket.tcpNoDelay = true
-                socket.connect(InetSocketAddress(host, port), timeout)
+                socket.connect(InetSocketAddress(address, port), timeout)
             }
             val ms = (SystemClock.elapsedRealtime() - start).toInt()
             if (ms < 1) "1 мс" else "$ms мс"
@@ -2213,6 +2353,7 @@ class MainActivity : Activity() {
             findKey(target.id)?.put("ping", "…")
             showPing(target.id, "…")
         }
+        updateStatus()
         val timeout = pingTimeout
         val threads = minOf(pingThreads, total).coerceAtLeast(1)
         Thread {
@@ -2290,26 +2431,37 @@ class MainActivity : Activity() {
         selectedId = firstKey()?.optString("id") ?: ""
     }
 
-    private fun findKey(id: String): JSONObject? {
-        if (id.isEmpty()) return null
+    // Индекс id → ключ/профиль. Строится один раз после изменений, поэтому поиск
+    // ключа при пинге и выборе — за O(1), а не перебор всех ключей.
+    private fun invalidateIndex() {
+        indexValid = false
+    }
+
+    private fun ensureIndex() {
+        if (indexValid) return
+        keyById.clear()
+        profileByKeyId.clear()
         for (profile in profiles) {
             val keys = profile.optJSONArray("keys") ?: continue
             for (i in 0 until keys.length()) {
                 val key = keys.getJSONObject(i)
-                if (key.optString("id") == id) return key
+                val id = key.optString("id")
+                keyById[id] = key
+                profileByKeyId[id] = profile
             }
         }
-        return null
+        indexValid = true
+    }
+
+    private fun findKey(id: String): JSONObject? {
+        if (id.isEmpty()) return null
+        ensureIndex()
+        return keyById[id]
     }
 
     private fun findProfileOfKey(keyId: String): JSONObject? {
-        for (profile in profiles) {
-            val keys = profile.optJSONArray("keys") ?: continue
-            for (i in 0 until keys.length()) {
-                if (keys.getJSONObject(i).optString("id") == keyId) return profile
-            }
-        }
-        return null
+        ensureIndex()
+        return profileByKeyId[keyId]
     }
 
     private fun firstKey(): JSONObject? {

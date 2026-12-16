@@ -652,6 +652,18 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
 }
 
 object Main {
-    @Volatile var state = "off"
+    @Volatile private var current = "off"
     @Volatile var tunOpen = false
+
+    // Activity подписывается на смену состояния, чтобы не опрашивать сервис таймером.
+    @Volatile var listener: (() -> Unit)? = null
+
+    var state: String
+        get() = current
+        set(value) {
+            if (current == value) return
+            current = value
+            val l = listener ?: return
+            Handler(Looper.getMainLooper()).post { l() }
+        }
 }
