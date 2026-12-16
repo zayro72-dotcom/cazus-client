@@ -20,6 +20,7 @@ import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -83,7 +84,7 @@ class MainActivity : Activity() {
         Handler(Looper.getMainLooper()).post(object : Runnable {
             override fun run() {
                 updateStatus()
-                postDelayed(this, 500)
+                statusText.postDelayed(this, 500)
             }
         })
     }
@@ -148,7 +149,7 @@ class MainActivity : Activity() {
         }
         scroll.addView(
             listContainer,
-            ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT),
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
         )
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
