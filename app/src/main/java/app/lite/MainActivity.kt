@@ -7,9 +7,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
@@ -24,11 +27,15 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -36,12 +43,9 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.InetAddress
-import java.net.ServerSocket
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
-import java.net.URL
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -50,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
@@ -77,10 +82,13 @@ class MainActivity : Activity() {
     private val shownCount = mutableMapOf<String, Int>()
     private val dnsNames = listOf("Cloudflare 1.1.1.1", "Google 8.8.8.8", "Системный")
     private val stackNames = listOf("gvisor (быстрее)", "system (совместимее)")
+    private val strategyValues = listOf("ipv4_only", "prefer_ipv4", "prefer_ipv6", "ipv6_only")
+    private val strategyNames = listOf("Только IPv4", "Сначала IPv4", "Сначала IPv6", "Только IPv6")
+    private val logValues = listOf("warn", "info", "debug", "error")
+    private val logNames = listOf("warn — только проблемы", "info — обычный", "debug — подробный", "error — только ошибки")
 
     private var selectedId = ""
     private var expandedId = ""
-    private var pingUrl = "https://ifconfig.me/ip"
     private var dnsMode = 0
     private var ruDirect = true
     private var mtu = 1400
@@ -88,6 +96,15 @@ class MainActivity : Activity() {
     private var autoStart = false
     private var sortMode = 0
     private var query = ""
+    private var logLevel = "warn"
+    private var dnsStrategy = "ipv4_only"
+    private var blockIpv6 = false
+    private var autoDetect = true
+    private var localDirect = true
+    private var reloadOnNet = true
+    private var pingTimeout = 3000
+    private var pingThreads = 8
+    private var pingOnStart = false
     private var allowedApps: Set<String> = emptySet()
     private var lastButtonState: String? = null
     private var pendingAction: (() -> Unit)? = null
@@ -116,6 +133,9 @@ class MainActivity : Activity() {
         buildUi()
         renderList()
         updateStatus()
+        if (pingOnStart) {
+            connectBtn.postDelayed({ if (!isFinishing && firstKey() != null) pingAll() }, 1500)
+        }
         Handler(Looper.getMainLooper()).post(object : Runnable {
             override fun run() {
                 updateStatus()
@@ -158,11 +178,11 @@ class MainActivity : Activity() {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(ink)
     }
 
-    private fun confirm(message: String, onYes: () -> Unit) {
+    private fun confirm(message: String, positive: String = "Удалить", onYes: () -> Unit) {
         val dialog = AlertDialog.Builder(this)
             .setTitle("Вы уверены?")
             .setMessage(message)
-            .setPositiveButton("Удалить") { _, _ -> onYes() }
+            .setPositiveButton(positive) { _, _ -> onYes() }
             .setNegativeButton("Отмена", null)
             .create()
         dialog.show()
@@ -190,7 +210,7 @@ class MainActivity : Activity() {
         }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val title = TextView(this).apply {
-            text = "Cazus VPN"
+            text = "Казус"
             textSize = 22f
             setTextColor(ink)
             typeface = Typeface.DEFAULT_BOLD
@@ -308,7 +328,6 @@ class MainActivity : Activity() {
     // ---- хранение ----
 
     private fun load() {
-        pingUrl = sp.getString("pingUrl", "https://ifconfig.me/ip") ?: "https://ifconfig.me/ip"
         dnsMode = sp.getInt("dns", 0).coerceIn(0, 2)
         ruDirect = sp.getBoolean("ru", true)
         selectedId = sp.getString("selected", "") ?: ""
@@ -316,6 +335,15 @@ class MainActivity : Activity() {
         stack = if (sp.getString("stack", "gvisor") == "system") "system" else "gvisor"
         autoStart = sp.getBoolean("autostart", false)
         sortMode = sp.getInt("sort", 0).coerceIn(0, 2)
+        logLevel = sp.getString("log", "warn") ?: "warn"
+        dnsStrategy = sp.getString("dnsStrategy", "ipv4_only") ?: "ipv4_only"
+        blockIpv6 = sp.getBoolean("blockIpv6", false)
+        autoDetect = sp.getBoolean("autoDetect", true)
+        localDirect = sp.getBoolean("localDirect", true)
+        reloadOnNet = sp.getBoolean("reloadOnNet", true)
+        pingTimeout = sp.getInt("pingTimeout", 3000).coerceIn(500, 15000)
+        pingThreads = sp.getInt("pingThreads", 8).coerceIn(1, 32)
+        pingOnStart = sp.getBoolean("pingOnStart", false)
         allowedApps = sp.getStringSet("apps", emptySet())?.toSet() ?: emptySet()
         val collapsed = sp.getStringSet("collapsed", emptySet()) ?: emptySet()
         collapsedProfiles.clear()
@@ -786,6 +814,67 @@ class MainActivity : Activity() {
     private fun showSettings() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        fun row(title: String, subtitle: String, action: () -> Unit) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = roundBg(soft, 12)
+                foreground = ripple()
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { action() }
+            }
+            item.addView(
+                TextView(this).apply {
+                    text = title
+                    textSize = 15f
+                    typeface = medium
+                    setTextColor(ink)
+                },
+            )
+            if (subtitle.isNotEmpty()) {
+                item.addView(
+                    TextView(this).apply {
+                        text = subtitle
+                        textSize = 12f
+                        setTextColor(muted)
+                        setPadding(0, dp(2), 0, 0)
+                    },
+                )
+            }
+            box.addView(
+                item,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(8) },
+            )
+        }
+
+        row(
+            "Приложения через VPN",
+            if (allowedApps.isEmpty()) "Сейчас: все приложения" else "Сейчас: ${allowedApps.size} прил.",
+        ) { showAppPicker() }
+        row("Продвинутые настройки", "MTU, DNS, стек, логи, пинг, автозапуск") { showAdvancedSettings() }
+        row("Сбросить пинг", "Очистить результаты у всех ключей") {
+            confirm("Очистить результаты пинга у всех ключей?", "Очистить") { resetPings() }
+        }
+        row("Сбросить настройки", "Вернуть значения по умолчанию") {
+            confirm("Вернуть все настройки к значениям по умолчанию?", "Сбросить") { resetSettings() }
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Настройки")
+            .setView(box)
+            .setNegativeButton("Закрыть", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+    }
+
+    private fun showAdvancedSettings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(4), dp(20), dp(8))
         }
         fun label(text: String) = TextView(this).apply {
@@ -794,104 +883,118 @@ class MainActivity : Activity() {
             setTextColor(muted)
             setPadding(0, dp(12), 0, dp(4))
         }
-        box.addView(label("Сайт для проверки пинга"))
-        val urlInput = EditText(this).apply {
-            setText(pingUrl)
-            textSize = 15f
-            setSingleLine()
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundBg(soft, 12)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        }
-        box.addView(urlInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        box.addView(label("DNS"))
-        val dnsSpin = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, dnsNames)
-            setSelection(dnsMode.coerceIn(0, 2))
-        }
-        box.addView(dnsSpin, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        val ru = CheckBox(this).apply {
-            text = "РФ-домены напрямую"
-            textSize = 14f
-            setTextColor(ink)
-            isChecked = ruDirect
-            setPadding(0, dp(10), 0, 0)
-        }
-        box.addView(ru)
-        box.addView(label("MTU (576–9000)"))
-        val mtuInput = EditText(this).apply {
-            setText(mtu.toString())
+        fun input(value: String) = EditText(this).apply {
+            setText(value)
             textSize = 15f
             setSingleLine()
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = roundBg(soft, 12)
             inputType = InputType.TYPE_CLASS_NUMBER
         }
-        box.addView(mtuInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        fun check(text: String, value: Boolean) = CheckBox(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(ink)
+            isChecked = value
+            setPadding(0, dp(8), 0, 0)
+        }
+        fun full(view: View) {
+            box.addView(
+                view,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            )
+        }
+
+        box.addView(label("DNS"))
+        val dnsSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, dnsNames)
+            setSelection(dnsMode.coerceIn(0, 2))
+        }
+        full(dnsSpin)
+
+        box.addView(label("Стратегия DNS"))
+        val strategySpin = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, strategyNames)
+            setSelection(strategyValues.indexOf(dnsStrategy).coerceAtLeast(0))
+        }
+        full(strategySpin)
+
+        box.addView(label("MTU (576–9000)"))
+        val mtuInput = input(mtu.toString())
+        full(mtuInput)
+
         box.addView(label("Стек TUN"))
         val stackSpin = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, stackNames)
             setSelection(if (stack == "system") 1 else 0)
         }
-        box.addView(stackSpin, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        val auto = CheckBox(this).apply {
-            text = "Включать VPN после перезагрузки"
-            textSize = 14f
-            setTextColor(ink)
-            isChecked = autoStart
-            setPadding(0, dp(10), 0, 0)
+        full(stackSpin)
+
+        box.addView(label("Уровень логов"))
+        val logSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, logNames)
+            setSelection(logValues.indexOf(logLevel).coerceAtLeast(0))
         }
+        full(logSpin)
+
+        val ru = check("РФ-домены напрямую", ruDirect)
+        box.addView(ru)
+        val v6 = check("Блокировать IPv6", blockIpv6)
+        box.addView(v6)
+        val detect = check("Автоопределение интерфейса", autoDetect)
+        box.addView(detect)
+        val local = check("Локальная сеть напрямую", localDirect)
+        box.addView(local)
+        val reload = check("Перезапуск ядра при смене сети", reloadOnNet)
+        box.addView(reload)
+        val auto = check("Включать VPN после перезагрузки", autoStart)
         box.addView(auto)
-        box.addView(
-            softButton("Приложения через VPN").apply {
-                setTextColor(ink)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                setOnClickListener { showAppPicker() }
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(12) },
-        )
-        val appsInfo = TextView(this).apply {
-            text = if (allowedApps.isEmpty()) "Сейчас: все приложения" else "Сейчас: ${allowedApps.size} прил."
-            textSize = 11f
-            setTextColor(muted)
-            setPadding(0, dp(6), 0, 0)
-        }
-        box.addView(appsInfo)
+        val pingStart = check("Пинговать ключи при запуске", pingOnStart)
+        box.addView(pingStart)
+
+        box.addView(label("Таймаут пинга, мс (500–15000)"))
+        val timeoutInput = input(pingTimeout.toString())
+        full(timeoutInput)
+
+        box.addView(label("Потоков пинга (1–32)"))
+        val threadsInput = input(pingThreads.toString())
+        full(threadsInput)
 
         val scroll = ScrollView(this).apply { addView(box) }
-        val settingsDialog = AlertDialog.Builder(this)
-            .setTitle("Настройки")
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Продвинутые настройки")
             .setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
-                var candidate = urlInput.text.toString().trim()
-                if (candidate.startsWith("http://")) candidate = "https://" + candidate.removePrefix("http://")
-                if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
-                    candidate = "https://$candidate"
-                }
-                if (candidate.isEmpty()) candidate = "https://ifconfig.me/ip"
-                val valid = runCatching {
-                    val u = URL(candidate)
-                    u.protocol == "https" && !u.host.isNullOrEmpty()
-                }.getOrDefault(false)
-                if (valid) {
-                    pingUrl = candidate
-                    sp.edit().putString("pingUrl", pingUrl).apply()
-                } else {
-                    toast("Некорректный адрес, оставлен прежний")
-                }
                 dnsMode = dnsSpin.selectedItemPosition.coerceIn(0, 2)
-                ruDirect = ru.isChecked
+                dnsStrategy = strategyValues[strategySpin.selectedItemPosition.coerceIn(0, strategyValues.size - 1)]
                 mtu = mtuInput.text.toString().toIntOrNull()?.coerceIn(576, 9000) ?: mtu
                 stack = if (stackSpin.selectedItemPosition == 1) "system" else "gvisor"
+                logLevel = logValues[logSpin.selectedItemPosition.coerceIn(0, logValues.size - 1)]
+                ruDirect = ru.isChecked
+                blockIpv6 = v6.isChecked
+                autoDetect = detect.isChecked
+                localDirect = local.isChecked
+                reloadOnNet = reload.isChecked
                 val wasAuto = autoStart
                 autoStart = auto.isChecked
+                pingOnStart = pingStart.isChecked
+                pingTimeout = timeoutInput.text.toString().toIntOrNull()?.coerceIn(500, 15000) ?: pingTimeout
+                pingThreads = threadsInput.text.toString().toIntOrNull()?.coerceIn(1, 32) ?: pingThreads
                 sp.edit()
                     .putInt("dns", dnsMode)
-                    .putBoolean("ru", ruDirect)
+                    .putString("dnsStrategy", dnsStrategy)
                     .putInt("mtu", mtu)
                     .putString("stack", stack)
+                    .putString("log", logLevel)
+                    .putBoolean("ru", ruDirect)
+                    .putBoolean("blockIpv6", blockIpv6)
+                    .putBoolean("autoDetect", autoDetect)
+                    .putBoolean("localDirect", localDirect)
+                    .putBoolean("reloadOnNet", reloadOnNet)
                     .putBoolean("autostart", autoStart)
+                    .putBoolean("pingOnStart", pingOnStart)
+                    .putInt("pingTimeout", pingTimeout)
+                    .putInt("pingThreads", pingThreads)
                     .apply()
                 if (wasAuto != autoStart) {
                     toast(if (autoStart) "VPN будет включаться после перезагрузки" else "Автозапуск выключен")
@@ -900,45 +1003,220 @@ class MainActivity : Activity() {
                     toast("Переподключите VPN, чтобы применить настройки")
                 }
             }
+            .setNeutralButton("Сброс", null)
             .setNegativeButton("Отмена", null)
             .create()
-        settingsDialog.show()
-        styleDialog(settingsDialog)
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            resetSettings()
+            dialog.dismiss()
+        }
+    }
+
+    private fun resetPings() {
+        var cleared = 0
+        for (profile in profiles) {
+            val keys = profile.optJSONArray("keys") ?: continue
+            for (i in 0 until keys.length()) {
+                val key = keys.getJSONObject(i)
+                key.put("ping", "")
+                key.remove("pingAt")
+                cleared++
+            }
+        }
+        save()
+        expandedId = ""
+        renderList()
+        toast("Пинг сброшен у $cleared ключ(ей)")
+    }
+
+    private fun resetSettings() {
+        dnsMode = 0
+        ruDirect = true
+        mtu = 1400
+        stack = "gvisor"
+        autoStart = false
+        sortMode = 0
+        logLevel = "warn"
+        dnsStrategy = "ipv4_only"
+        blockIpv6 = false
+        autoDetect = true
+        localDirect = true
+        reloadOnNet = true
+        pingTimeout = 3000
+        pingThreads = 8
+        pingOnStart = false
+        sp.edit()
+            .putInt("dns", dnsMode)
+            .putBoolean("ru", ruDirect)
+            .putInt("mtu", mtu)
+            .putString("stack", stack)
+            .putBoolean("autostart", autoStart)
+            .putInt("sort", sortMode)
+            .putString("log", logLevel)
+            .putString("dnsStrategy", dnsStrategy)
+            .putBoolean("blockIpv6", blockIpv6)
+            .putBoolean("autoDetect", autoDetect)
+            .putBoolean("localDirect", localDirect)
+            .putBoolean("reloadOnNet", reloadOnNet)
+            .putInt("pingTimeout", pingTimeout)
+            .putInt("pingThreads", pingThreads)
+            .putBoolean("pingOnStart", pingOnStart)
+            .apply()
+        renderList()
+        updateStatus()
+        toast("Настройки сброшены")
+    }
+
+    // ---- выбор приложений ----
+
+    private data class AppEntry(val label: String, val pkg: String, val icon: Bitmap?)
+
+    private fun loadApps(): List<AppEntry> {
+        val pm = packageManager
+        return runCatching {
+            pm.getInstalledApplications(0)
+                .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+                .map { info ->
+                    AppEntry(
+                        label = pm.getApplicationLabel(info).toString(),
+                        pkg = info.packageName,
+                        icon = runCatching { drawableToBitmap(pm.getApplicationIcon(info), dp(36)) }.getOrNull(),
+                    )
+                }
+                .sortedBy { it.label.lowercase() }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun drawableToBitmap(drawable: Drawable, size: Int): Bitmap {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(Canvas(bitmap))
+        return bitmap
+    }
+
+    private inner class AppAdapter(
+        private var items: List<AppEntry>,
+        private val checked: MutableSet<String>,
+    ) : BaseAdapter() {
+        fun update(newItems: List<AppEntry>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = items.size
+
+        override fun getItem(position: Int): Any = items[position]
+
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val entry = items[position]
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            }
+            val icon = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(entry.icon)
+            }
+            row.addView(icon, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
+            row.addView(
+                TextView(this@MainActivity).apply {
+                    text = entry.label
+                    textSize = 15f
+                    setTextColor(ink)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            row.addView(
+                CheckBox(this@MainActivity).apply {
+                    isChecked = entry.pkg in checked
+                    isClickable = false
+                    isFocusable = false
+                },
+            )
+            return row
+        }
     }
 
     private fun showAppPicker() {
-        val pm = packageManager
-        val apps = runCatching {
-            pm.getInstalledApplications(0)
-                .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
-                .map { pm.getApplicationLabel(it).toString() to it.packageName }
-                .sortedBy { it.first.lowercase() }
-        }.getOrDefault(emptyList())
+        val apps = loadApps()
         if (apps.isEmpty()) {
             toast("Не удалось получить список приложений")
             return
         }
-        val names = apps.map { it.first }.toTypedArray()
-        val checked = BooleanArray(apps.size) { apps[it].second in allowedApps }
-        val pickerDialog = AlertDialog.Builder(this)
-            .setTitle("Только эти приложения через VPN")
-            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+        val checked = allowedApps.toMutableSet()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+        }
+        val search = EditText(this).apply {
+            hint = "Поиск приложения"
+            textSize = 15f
+            setSingleLine()
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
+        }
+        box.addView(
+            search,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val listView = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+        }
+        box.addView(
+            listView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)).apply { topMargin = dp(8) },
+        )
+
+        var visible = apps
+        val adapter = AppAdapter(visible, checked)
+        listView.adapter = adapter
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString().orEmpty().trim().lowercase()
+                visible = if (q.isEmpty()) {
+                    apps
+                } else {
+                    apps.filter { it.label.lowercase().contains(q) || it.pkg.contains(q) }
+                }
+                adapter.update(visible)
+            }
+        })
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val entry = visible.getOrNull(position) ?: return@setOnItemClickListener
+            if (!checked.add(entry.pkg)) checked.remove(entry.pkg)
+            adapter.notifyDataSetChanged()
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Приложения через VPN")
+            .setView(box)
             .setPositiveButton("Сохранить") { _, _ ->
-                val set = mutableSetOf<String>()
-                for (i in apps.indices) if (checked[i]) set.add(apps[i].second)
-                allowedApps = set
-                sp.edit().putStringSet("apps", set).apply()
-                toast(if (set.isEmpty()) "VPN для всех приложений" else "Приложений в VPN: ${set.size}")
+                allowedApps = checked.toSet()
+                sp.edit().putStringSet("apps", checked).apply()
+                toast(if (checked.isEmpty()) "VPN для всех приложений" else "Приложений в VPN: ${checked.size}")
             }
             .setNeutralButton("Все приложения") { _, _ ->
+                checked.clear()
                 allowedApps = emptySet()
                 sp.edit().putStringSet("apps", emptySet()).apply()
                 toast("VPN для всех приложений")
             }
             .setNegativeButton("Отмена", null)
             .create()
-        pickerDialog.show()
-        styleDialog(pickerDialog)
+        dialog.show()
+        styleDialog(dialog)
     }
 
     // ---- добавление ключа ----
@@ -1545,7 +1823,9 @@ class MainActivity : Activity() {
             toast("Не удалось разобрать ключ")
             return null
         }
-        return runCatching { Cfg.build(cfg, ruDirect, dnsMode, mtu, stack) }.getOrNull() ?: run {
+        return runCatching {
+            Cfg.build(cfg, ruDirect, dnsMode, mtu, stack, logLevel, dnsStrategy, blockIpv6, autoDetect, localDirect)
+        }.getOrNull() ?: run {
             toast("Ошибка конфигурации")
             null
         }
@@ -1629,11 +1909,28 @@ class MainActivity : Activity() {
         startPing(targets)
     }
 
+    // Пинг — обычное TCP-соединение с сервером ключа: не требует запуска ядра,
+    // поэтому не выключает VPN и не зависит от Clash API.
+    private fun tcpPing(link: String, timeout: Int): String {
+        val parsed = runCatching { Parser.link(link) }.getOrNull() ?: return "✕"
+        val host = parsed.optString("server")
+        val port = parsed.optInt("server_port", 0)
+        if (host.isEmpty() || port <= 0) return "✕"
+        val start = SystemClock.elapsedRealtime()
+        return try {
+            Socket().use { socket ->
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(host, port), timeout)
+            }
+            val ms = (SystemClock.elapsedRealtime() - start).toInt()
+            if (ms < 1) "1 мс" else "$ms мс"
+        } catch (e: Throwable) {
+            "✕"
+        }
+    }
+
     private fun startPing(targets: List<PingTarget>) {
         if (targets.isEmpty() || pinging) return
-        val wasOn = Main.state == "on" || Main.state == "connecting"
-        val restoreId = selectedId
-        val checkUrl = pingUrl
         pinging = true
         val total = targets.size
         pingStatus = if (total == 1) "Пинг: ${targets[0].name}…" else "Пинг: 0 из $total…"
@@ -1641,60 +1938,29 @@ class MainActivity : Activity() {
             findKey(target.id)?.put("ping", "…")
             showPing(target.id, "…")
         }
+        val timeout = pingTimeout
+        val threads = minOf(pingThreads, total).coerceAtLeast(1)
         Thread {
             val results = ConcurrentHashMap<String, String>()
             val done = AtomicInteger(0)
             try {
-                stopVpnBlocking()
-                val outbounds = mutableListOf<JSONObject>()
-                val tagged = mutableListOf<Pair<String, PingTarget>>()
-                for ((index, target) in targets.withIndex()) {
-                    val obj = runCatching { Parser.link(target.link) }.getOrNull()
-                    if (obj == null) {
-                        results[target.id] = "✕"
-                        done.incrementAndGet()
-                        continue
-                    }
-                    val tag = "k$index"
-                    obj.put("tag", tag)
-                    outbounds.add(obj)
-                    tagged.add(tag to target)
-                }
-                if (outbounds.isNotEmpty()) {
-                    val port = findFreePort()
-                    val cfg = Cfg.buildPing(outbounds, port)
-                    startVpn(cfg)
-                    if (!waitClash(port, 16000)) {
-                        for ((_, target) in tagged) results[target.id] = "✕"
-                        stopVpnBlocking()
-                    } else {
-                        val pool = Executors.newFixedThreadPool(minOf(tagged.size, 8).coerceAtLeast(1))
-                        val latch = CountDownLatch(tagged.size)
-                        for ((tag, target) in tagged) {
-                            pool.execute {
-                                val value = clashDelay(port, tag, checkUrl)
-                                results[target.id] = value
-                                runOnUiThread { showPing(target.id, value) }
-                                val finished = done.incrementAndGet()
-                                if (total > 1) pingStatus = "Пинг: $finished из $total…"
-                                latch.countDown()
-                            }
-                        }
-                        latch.await(30000, TimeUnit.MILLISECONDS)
-                        pool.shutdownNow()
-                        stopVpnBlocking()
+                val pool = Executors.newFixedThreadPool(threads)
+                val latch = CountDownLatch(total)
+                for (target in targets) {
+                    pool.execute {
+                        val value = tcpPing(target.link, timeout)
+                        results[target.id] = value
+                        runOnUiThread { showPing(target.id, value) }
+                        val finished = done.incrementAndGet()
+                        if (total > 1) pingStatus = "Пинг: $finished из $total…"
+                        latch.countDown()
                     }
                 }
+                latch.await(120, TimeUnit.SECONDS)
+                pool.shutdownNow()
             } catch (e: Throwable) {
-                runCatching { stopVpnBlocking() }
+                // Ничего страшного: что не успели — останется «✕».
             } finally {
-                if (wasOn) {
-                    val restore = findKey(restoreId) ?: firstKey()
-                    if (restore != null) {
-                        val cfg = buildCfg(restore)
-                        if (cfg != null) startVpn(cfg)
-                    }
-                }
                 pinging = false
                 pingStatus = ""
                 val now = System.currentTimeMillis()
@@ -1713,69 +1979,6 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
-    }
-
-    private fun findFreePort(): Int = try {
-        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-    } catch (e: Throwable) {
-        19090
-    }
-
-    private fun waitClash(port: Int, timeoutMs: Long): Boolean {
-        val end = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < end) {
-            if (Main.state.startsWith("Ошибка")) return false
-            try {
-                val conn = URL("http://127.0.0.1:$port/version").openConnection() as HttpURLConnection
-                conn.connectTimeout = 1000
-                conn.readTimeout = 1500
-                val code = conn.responseCode
-                runCatching { conn.disconnect() }
-                if (code == 200) return true
-            } catch (_: Throwable) {
-            }
-            try {
-                Thread.sleep(150)
-            } catch (_: InterruptedException) {
-                return false
-            }
-        }
-        return false
-    }
-
-    // Повторная попытка: Clash API иногда не успевает прогреть соединение.
-    private fun clashDelay(port: Int, tag: String, url: String): String {
-        var value = clashDelayOnce(port, tag, url)
-        if (value == "✕") {
-            try {
-                Thread.sleep(500)
-            } catch (_: InterruptedException) {
-                return value
-            }
-            value = clashDelayOnce(port, tag, url)
-        }
-        return value
-    }
-
-    private fun clashDelayOnce(port: Int, tag: String, url: String): String {
-        return try {
-            val encodedUrl = URLEncoder.encode(url, "UTF-8")
-            val encodedTag = URLEncoder.encode(tag, "UTF-8")
-            val conn = URL("http://127.0.0.1:$port/proxies/$encodedTag/delay?timeout=8000&url=$encodedUrl").openConnection() as HttpURLConnection
-            conn.connectTimeout = 4000
-            conn.readTimeout = 12000
-            val code = conn.responseCode
-            val body = (if (code == 200) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            runCatching { conn.disconnect() }
-            if (code == 200) {
-                val delay = JSONObject(body).optInt("delay", 0)
-                if (delay > 0) "$delay мс" else "✕"
-            } else {
-                "✕"
-            }
-        } catch (e: Throwable) {
-            "✕"
-        }
     }
 
     private fun stopVpnBlocking() {

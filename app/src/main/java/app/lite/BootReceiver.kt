@@ -3,6 +3,7 @@ package app.lite
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.VpnService
 import android.os.Build
 import org.json.JSONArray
@@ -18,23 +19,14 @@ class BootReceiver : BroadcastReceiver() {
         // Без ранее выданного разрешения на VPN запускать нечего.
         if (runCatching { VpnService.prepare(context) }.getOrNull() != null) return
         val raw = Store(context).load() ?: return
-        val cfg = runCatching {
-            findCfg(
-                raw,
-                keyId,
-                sp.getBoolean("ru", true),
-                sp.getInt("dns", 0),
-                sp.getInt("mtu", 1400),
-                sp.getString("stack", "gvisor") ?: "gvisor",
-            )
-        }.getOrNull() ?: return
+        val cfg = runCatching { findCfg(raw, keyId, sp) }.getOrNull() ?: return
         val service = Intent(context, VpnSvc::class.java).putExtra("cfg", cfg)
         runCatching {
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(service) else context.startService(service)
         }
     }
 
-    private fun findCfg(raw: String, keyId: String, ru: Boolean, dns: Int, mtu: Int, stack: String): String? {
+    private fun findCfg(raw: String, keyId: String, sp: SharedPreferences): String? {
         val arr = JSONArray(raw)
         for (i in 0 until arr.length()) {
             val keys = arr.getJSONObject(i).optJSONArray("keys") ?: continue
@@ -42,7 +34,18 @@ class BootReceiver : BroadcastReceiver() {
                 val key = keys.getJSONObject(j)
                 if (key.optString("id") != keyId) continue
                 val parsed = Parser.link(key.optString("link")) ?: return null
-                return Cfg.build(parsed, ru, dns, mtu, stack)
+                return Cfg.build(
+                    parsed,
+                    ruDirect = sp.getBoolean("ru", true),
+                    dnsMode = sp.getInt("dns", 0),
+                    mtu = sp.getInt("mtu", 1400),
+                    stack = sp.getString("stack", "gvisor") ?: "gvisor",
+                    logLevel = sp.getString("log", "warn") ?: "warn",
+                    dnsStrategy = sp.getString("dnsStrategy", "ipv4_only") ?: "ipv4_only",
+                    blockIpv6 = sp.getBoolean("blockIpv6", false),
+                    autoDetect = sp.getBoolean("autoDetect", true),
+                    localDirect = sp.getBoolean("localDirect", true),
+                )
             }
         }
         return null

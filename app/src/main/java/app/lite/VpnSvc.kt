@@ -160,7 +160,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
             Intent(this, VpnSvc::class.java).setAction("stop"),
             flags,
         )
-        return b.setContentTitle("Казус VPN").setContentText(text)
+        return b.setContentTitle("Казус").setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .setContentIntent(open)
@@ -254,7 +254,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun openTun(options: TunOptions): Int {
-        val b = Builder().setSession("Cazus VPN").setMtu(options.getMTU())
+        val b = Builder().setSession("Cazus").setMtu(options.getMTU())
         // «Только выбранные приложения»: пустой список = весь трафик в VPN.
         val allowed = getSharedPreferences("lite", MODE_PRIVATE).getStringSet("apps", emptySet()) ?: emptySet()
         for (pkg in allowed) runCatching { b.addAllowedApplication(pkg) }
@@ -425,6 +425,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     private fun reloadOnNetworkChange() {
         val cfg = currentCfg ?: return
         if (Main.state != "on") return
+        if (!getSharedPreferences("lite", MODE_PRIVATE).getBoolean("reloadOnNet", true)) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastReloadAt < 5000L) return
         lastReloadAt = now

@@ -2,6 +2,7 @@ package app.lite
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,11 +58,72 @@ class CfgTest {
     }
 
     @Test
-    fun pingConfigHasClashApi() {
-        val outs = listOf(outbound().apply { put("tag", "k0") })
-        val cfg = JSONObject(Cfg.buildPing(outs, 19090))
-        assertEquals("127.0.0.1:19090", cfg.getJSONObject("experimental").getJSONObject("clash_api").optString("external_controller"))
-        assertTrue(!cfg.has("inbounds"))
-        assertEquals("k0", cfg.getJSONArray("outbounds").getJSONObject(0).optString("tag"))
+    fun advancedOptionsAreApplied() {
+        val cfg = JSONObject(
+            Cfg.build(
+                outbound(),
+                ruDirect = false,
+                dnsMode = 0,
+                mtu = 1400,
+                stack = "gvisor",
+                logLevel = "debug",
+                dnsStrategy = "prefer_ipv4",
+                blockIpv6 = false,
+                autoDetect = false,
+            ),
+        )
+        assertEquals("debug", cfg.getJSONObject("log").optString("level"))
+        assertEquals("prefer_ipv4", cfg.getJSONObject("dns").optString("strategy"))
+        assertFalse(cfg.getJSONObject("route").optBoolean("auto_detect_interface"))
+        assertEquals(2, cfg.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address").length())
+    }
+
+    @Test
+    fun ipv6CanBeDisabled() {
+        val cfg = JSONObject(
+            Cfg.build(
+                outbound(),
+                ruDirect = false,
+                dnsMode = 0,
+                mtu = 1400,
+                stack = "gvisor",
+                logLevel = "warn",
+                dnsStrategy = "prefer_ipv6",
+                blockIpv6 = true,
+                autoDetect = true,
+            ),
+        )
+        val tun = cfg.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals(1, tun.getJSONArray("address").length())
+        assertEquals("ipv4_only", cfg.getJSONObject("dns").optString("strategy"))
+    }
+
+    @Test
+    fun wrongValuesFallBackToDefaults() {
+        val cfg = JSONObject(
+            Cfg.build(outbound(), false, 0, 1400, "gvisor", "болтовня", "чепуха", false, true),
+        )
+        assertEquals("warn", cfg.getJSONObject("log").optString("level"))
+        assertEquals("ipv4_only", cfg.getJSONObject("dns").optString("strategy"))
+    }
+
+    @Test
+    fun localNetworkRuleCanBeToggled() {
+        val withLocal = JSONObject(Cfg.build(outbound(), true, 0, 1400, "gvisor"))
+        val withoutLocal = JSONObject(
+            Cfg.build(outbound(), false, 0, 1400, "gvisor", localDirect = false),
+        )
+        assertTrue(hasRule(withLocal, "ip_is_private"))
+        assertFalse(hasRule(withoutLocal, "ip_is_private"))
+        // РФ-правило не должно зависеть от локального.
+        assertTrue(hasRule(withLocal, "domain_suffix"))
+    }
+
+    private fun hasRule(cfg: JSONObject, key: String): Boolean {
+        val rules = cfg.getJSONObject("route").getJSONArray("rules")
+        for (i in 0 until rules.length()) {
+            if (rules.getJSONObject(i).has(key)) return true
+        }
+        return false
     }
 }
