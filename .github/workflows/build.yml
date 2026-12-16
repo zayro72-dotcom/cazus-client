@@ -32,11 +32,17 @@ jobs:
           set -e
           git clone --depth 1 --branch v1.14.9 https://github.com/SagerNet/sing-box sb
           cd sb
+          # Оставляем только то, что нужно приложению (gvisor, quic, wireguard, utls, clash_api).
+          # tailscale/usbip/openvpn/openconnect/naive не используются, но добавляют десятки МБ.
+          sed -i 's/, "with_naive_outbound", "with_clash_api", "with_usbip", "with_openvpn", "with_openconnect", /, "with_clash_api", /' cmd/internal/build_libbox/main.go
+          sed -i '/"with_tailscale"/d' cmd/internal/build_libbox/main.go
+          grep -n 'sharedTags = append' cmd/internal/build_libbox/main.go
           make lib_install
           export PATH=$PATH:$(go env GOPATH)/bin
           go run ./cmd/internal/build_libbox -target android -platform ${{ matrix.platform }}
           mkdir -p ../out
           cp libbox.aar ../out/libbox-${{ matrix.abi }}.aar
+          ls -l libbox.aar
       - uses: actions/upload-artifact@v4
         with:
           name: libbox-${{ matrix.abi }}
