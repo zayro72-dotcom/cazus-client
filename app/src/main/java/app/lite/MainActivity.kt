@@ -206,10 +206,13 @@ class MainActivity : Activity() {
     private var iconRefreshScheduled = false
 
     @Volatile private var pinging = false
+    @Volatile private var pingCancelled = false
 
     @Volatile private var pingStatus = ""
 
     private lateinit var listContainer: LinearLayout
+    private lateinit var pingBanner: LinearLayout
+    private lateinit var pingBannerText: TextView
     private lateinit var statusText: TextView
     private lateinit var statusDot: View
     private lateinit var connectBtn: TextView
@@ -391,6 +394,55 @@ class MainActivity : Activity() {
         }
         searchRow.addView(searchInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
         root.addView(searchRow)
+
+        // Заметный прогресс пинга с кнопкой «Отмена».
+        pingBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(8), dp(10))
+            background = roundBg(soft, 12)
+            visibility = View.GONE
+        }
+        pingBannerText = TextView(this).apply {
+            textSize = 14f
+            typeface = medium
+            setTextColor(ink)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        pingBanner.addView(
+            pingBannerText,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val cancelPingBtn = TextView(this).apply {
+            text = "Отмена"
+            textSize = 14f
+            typeface = medium
+            setTextColor(red)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = roundBg(surface, 12)
+            foreground = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { cancelPing() }
+        }
+        pingBanner.addView(
+            cancelPingBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        root.addView(
+            pingBanner,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(12)
+                    bottomMargin = dp(8)
+                },
+        )
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -578,9 +630,10 @@ class MainActivity : Activity() {
     }
 
     private fun pingWeight(value: String): Int = when {
-        value.endsWith("мс") -> value.dropLast(3).trim().toIntOrNull() ?: Int.MAX_VALUE - 1
-        value.startsWith("✕") -> Int.MAX_VALUE
-        else -> Int.MAX_VALUE - 2
+        value.endsWith("мс") -> value.dropLast(3).trim().toIntOrNull() ?: Int.MAX_VALUE - 2
+        value.startsWith("✕") -> Int.MAX_VALUE - 1
+        // Ключи без результата («…» или пусто) — в самом конце списка.
+        else -> Int.MAX_VALUE
     }
 
     private fun matches(key: JSONObject, q: String): Boolean {
@@ -1020,6 +1073,16 @@ class MainActivity : Activity() {
             keyDots[selectedId]?.background = dotBg(true, dotColor)
         }
 
+        // Баннер с прогрессом пинга и кнопкой отмены.
+        if (::pingBanner.isInitialized) {
+            if (pinging) {
+                pingBanner.visibility = View.VISIBLE
+                pingBannerText.text = pingStatus.ifEmpty { "Пинг…" }
+            } else if (pingBanner.visibility != View.GONE) {
+                pingBanner.visibility = View.GONE
+            }
+        }
+
         // Пока идёт анимация или пинг — тикаем; в покое таймер не крутится.
         if (needsTicker() && !tickerRunning) {
             tickerRunning = true
@@ -1039,11 +1102,12 @@ class MainActivity : Activity() {
         sort.add(0, 102, 1, "По пингу")
         sort.add(0, 103, 2, "По имени")
         popup.menu.add(0, 3, 4, "Удалить ключи с ✕")
-        popup.menu.add(0, 4, 5, "Удалить ключ")
-        popup.menu.add(0, 5, 6, "Удалить профиль")
-        popup.menu.add(0, 6, 7, "Экспорт профилей")
-        popup.menu.add(0, 7, 8, "Импорт профилей")
-        popup.menu.add(0, 8, 9, "Настройки")
+        popup.menu.add(0, 10, 5, "Удалить все, кроме рабочих")
+        popup.menu.add(0, 4, 6, "Удалить ключ")
+        popup.menu.add(0, 5, 7, "Удалить профиль")
+        popup.menu.add(0, 6, 8, "Экспорт профилей")
+        popup.menu.add(0, 7, 9, "Импорт профилей")
+        popup.menu.add(0, 8, 10, "Настройки")
         popup.setOnMenuItemClickListener { item ->
             if (!Data.loaded) {
                 toast("Загрузка…")
@@ -1054,6 +1118,7 @@ class MainActivity : Activity() {
                 9 -> dualPingAll()
                 2 -> refreshAllProfiles()
                 3 -> confirmDeleteFailed()
+                10 -> confirmDeleteNotWorking()
                 4 -> confirmDeleteKey()
                 5 -> confirmDeleteProfile()
                 6 -> exportProfiles()
@@ -2149,6 +2214,67 @@ class MainActivity : Activity() {
         toast("Удалено: ${removedIds.size}")
     }
 
+    // Оставить только ключи с рабочим пингом (мс). Работает и во время очереди пинга:
+    // очередь при этом сразу останавливается.
+    private fun confirmDeleteNotWorking() {
+        var working = 0
+        var other = 0
+        for (profile in profiles) {
+            val keys = profile.optJSONArray("keys") ?: continue
+            for (i in 0 until keys.length()) {
+                if (keys.getJSONObject(i).optString("ping").endsWith("мс")) working++ else other++
+            }
+        }
+        if (other == 0) {
+            toast(if (working == 0) "Нет ключей" else "Все ключи рабочие")
+            return
+        }
+        val note = if (pinging) "Очередь пинга будет остановлена. " else ""
+        confirm(
+            "${note}Оставить только рабочие ключи? Останется: $working, будет удалено: $other.",
+            "Удалить",
+        ) { deleteNotWorking() }
+    }
+
+    private fun deleteNotWorking() {
+        if (pinging) {
+            pingCancelled = true
+            pingStatus = "Отмена…"
+        }
+        var removed = 0
+        val removedIds = mutableSetOf<String>()
+        for (profile in profiles) {
+            val keys = profile.optJSONArray("keys") ?: continue
+            val fresh = JSONArray()
+            for (i in 0 until keys.length()) {
+                val key = keys.getJSONObject(i)
+                if (key.optString("ping").endsWith("мс")) {
+                    fresh.put(key)
+                } else {
+                    removedIds.add(key.optString("id"))
+                    removed++
+                }
+            }
+            profile.put("keys", fresh)
+        }
+        val emptyProfiles = profiles.filter { (it.optJSONArray("keys")?.length() ?: 0) == 0 }
+        profiles.removeAll(emptyProfiles)
+        invalidateIndex()
+        lowerCache.clear()
+        if (selectedId in removedIds) {
+            selectedId = firstKey()?.optString("id") ?: ""
+            if (Main.state == "on" || Main.state == "connecting") {
+                runCatching { startService(Intent(this, VpnSvc::class.java).setAction("stop")) }
+            }
+        }
+        if (expandedId in removedIds) expandedId = ""
+        ensureSelection()
+        save()
+        renderList()
+        updateStatus()
+        toast("Удалено ключей: $removed")
+    }
+
     private fun confirmDeleteProfile() {
         if (pinging) {
             toast("Идёт проверка…")
@@ -2582,6 +2708,7 @@ class MainActivity : Activity() {
     private fun waitVpnState(timeoutMs: Long): Boolean {
         val end = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < end) {
+            if (pingCancelled) return false
             val st = Main.state
             if (st == "on") return true
             if (st.startsWith("Ошибка")) return false
@@ -2592,6 +2719,7 @@ class MainActivity : Activity() {
 
     private fun runDualPing(items: List<DualItem>, internet: Pair<String, Int>, white: Pair<String, Int>) {
         pinging = true
+        pingCancelled = false
         pingStatus = "Двойной пинг: проверка без VPN…"
         updateStatus()
         val timeout = pingTimeout
@@ -2605,7 +2733,9 @@ class MainActivity : Activity() {
                 pingStatus = "Двойной пинг: сайт из белых списков…"
                 runOnUiThread { updateStatus() }
                 val directWhite = tcpPingHost(white.first, white.second, timeout)
-                if (directInternet != "✕") {
+                if (pingCancelled) {
+                    report = "Двойной пинг отменён."
+                } else if (directInternet != "✕") {
                     // Интернет есть без VPN → белые списки сейчас не действуют.
                     report = "Белый Списки сейчас не включены. В данный момент связь ими не глушат."
                 } else if (directWhite == "✕") {
@@ -2617,6 +2747,7 @@ class MainActivity : Activity() {
                     var working = 0
                     var index = 0
                     for (item in items) {
+                        if (pingCancelled) break
                         index++
                         pingStatus = "Двойной пинг: $index из ${items.size}…"
                         runOnUiThread { updateStatus() }
@@ -2630,6 +2761,7 @@ class MainActivity : Activity() {
                                 value = tcpPingHost(internet.first, internet.second, timeout)
                             }
                             stopVpnBlocking()
+                            if (pingCancelled) break
                         }
                         if (value != "✕") working++
                         lines.add("• ${item.target.name} — $value")
@@ -2657,10 +2789,12 @@ class MainActivity : Activity() {
             } catch (e: Throwable) {
                 report = "Ошибка проверки: ${e.message ?: "неизвестно"}"
             } finally {
+                val cancelled = pingCancelled
                 runCatching { stopVpnBlocking() }
                 pinging = false
+                pingCancelled = false
                 pingStatus = ""
-                val finalReport = report
+                val finalReport = if (cancelled) "Двойной пинг отменён." else report
                 runOnUiThread {
                     save()
                     if (!isFinishing) {
@@ -2686,6 +2820,7 @@ class MainActivity : Activity() {
     private fun startPing(targets: List<PingTarget>) {
         if (targets.isEmpty() || pinging) return
         pinging = true
+        pingCancelled = false
         val total = targets.size
         pingStatus = if (total == 1) "Пинг: ${targets[0].name}…" else "Пинг: 0 из $total…"
         for (target in targets) {
@@ -2694,39 +2829,73 @@ class MainActivity : Activity() {
         }
         updateStatus()
         val timeout = pingTimeout
-        val threads = minOf(pingThreads, total).coerceAtLeast(1)
+        val threads = minOf(PING_BATCH, pingThreads, total).coerceAtLeast(1)
         Thread {
             val results = ConcurrentHashMap<String, String>()
             val done = AtomicInteger(0)
+            val pool = Executors.newFixedThreadPool(threads)
             try {
-                val pool = Executors.newFixedThreadPool(threads)
-                val latch = CountDownLatch(total)
-                for (target in targets) {
-                    pool.execute {
-                        val value = tcpPing(target.link, timeout)
-                        results[target.id] = value
-                        runOnUiThread { showPing(target.id, value) }
-                        val finished = done.incrementAndGet()
-                        if (total > 1) pingStatus = "Пинг: $finished из $total…"
-                        latch.countDown()
+                // Очередь по PING_BATCH ключей: меньше параллельных задач и отзывчивый UI.
+                var i = 0
+                while (i < total && !pingCancelled) {
+                    val end = minOf(i + PING_BATCH, total)
+                    val latch = CountDownLatch(end - i)
+                    for (j in i until end) {
+                        val target = targets[j]
+                        pool.execute {
+                            if (!pingCancelled) {
+                                val value = tcpPing(target.link, timeout)
+                                if (!pingCancelled) {
+                                    results[target.id] = value
+                                    runOnUiThread { if (!pingCancelled) showPing(target.id, value) }
+                                    val finished = done.incrementAndGet()
+                                    if (total > 1) pingStatus = "Пинг: $finished из $total…"
+                                }
+                            }
+                            latch.countDown()
+                        }
                     }
+                    while (!latch.await(100, TimeUnit.MILLISECONDS)) {
+                        if (pingCancelled) break
+                    }
+                    i = end
                 }
-                latch.await(120, TimeUnit.SECONDS)
-                pool.shutdownNow()
             } catch (e: Throwable) {
-                // Ничего страшного: что не успели — останется «✕».
+                // Отмена или сбой — не страшно.
             } finally {
+                pool.shutdownNow()
+                val cancelled = pingCancelled
                 pinging = false
+                pingCancelled = false
                 pingStatus = ""
                 val now = System.currentTimeMillis()
                 runOnUiThread {
                     for (target in targets) {
-                        val value = results[target.id] ?: "✕"
-                        findKey(target.id)?.let { key ->
-                            key.put("ping", value)
-                            key.put("pingAt", now)
+                        val value = results[target.id]
+                        when {
+                            value != null -> {
+                                findKey(target.id)?.let { key ->
+                                    key.put("ping", value)
+                                    key.put("pingAt", now)
+                                }
+                                showPing(target.id, value)
+                            }
+                            cancelled -> {
+                                // Не успели проверить — пусто, такие ключи уходят в конец.
+                                findKey(target.id)?.let { key ->
+                                    key.put("ping", "")
+                                    key.remove("pingAt")
+                                }
+                                showPing(target.id, "")
+                            }
+                            else -> {
+                                findKey(target.id)?.let { key ->
+                                    key.put("ping", "✕")
+                                    key.put("pingAt", now)
+                                }
+                                showPing(target.id, "✕")
+                            }
                         }
-                        showPing(target.id, value)
                     }
                     save()
                     renderList()
@@ -2734,6 +2903,13 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun cancelPing() {
+        if (!pinging) return
+        pingCancelled = true
+        pingStatus = "Отмена…"
+        updateStatus()
     }
 
     private fun stopVpnBlocking() {
@@ -2817,6 +2993,7 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT = 11
         private const val PAGE_SIZE = 25
         private const val RENDER_STEP = 5
+        private const val PING_BATCH = 10
         private const val SEARCH_LIMIT = 100
     }
 }
