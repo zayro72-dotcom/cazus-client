@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -18,6 +19,7 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -57,17 +59,57 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
-    private val bg = Color.parseColor("#E9E5E0")
-    private val surface = Color.parseColor("#F6F3EF")
-    private val soft = Color.parseColor("#DAD4CC")
-    private val ink = Color.parseColor("#1A1816")
-    private val muted = Color.parseColor("#645E58")
-    private val line = Color.parseColor("#D0CAC1")
-    private val dotOff = Color.parseColor("#A39C94")
-    private val green = Color.parseColor("#17683D")
-    private val red = Color.parseColor("#B3342B")
-    private val amber = Color.parseColor("#A15C00")
-    private val busy = Color.parseColor("#57514B")
+    // Палитра. Значения — в applyPalette(): на момент создания объекта ресурсы ещё недоступны.
+    private var dark = false
+    private var bg = 0
+    private var surface = 0
+    private var soft = 0
+    private var ink = 0
+    private var muted = 0
+    private var line = 0
+    private var dotOff = 0
+    private var green = 0
+    private var red = 0
+    private var amber = 0
+    private var btn = 0
+    private var onBtn = 0
+    private var busy = 0
+    private var rippleColor = 0
+
+    private fun applyPalette() {
+        fun c(s: String) = Color.parseColor(s)
+        if (dark) {
+            bg = c("#141312")
+            surface = c("#201E1C")
+            soft = c("#2B2825")
+            ink = c("#ECE8E3")
+            muted = c("#A39D96")
+            line = c("#2C2926")
+            dotOff = c("#5E5953")
+            green = c("#4CC08A")
+            red = c("#F0766B")
+            amber = c("#E0A13A")
+            btn = c("#ECE8E3")
+            onBtn = c("#141312")
+            busy = c("#8C867F")
+            rippleColor = 0x22FFFFFF
+        } else {
+            bg = c("#E9E5E0")
+            surface = c("#F6F3EF")
+            soft = c("#DAD4CC")
+            ink = c("#1A1816")
+            muted = c("#645E58")
+            line = c("#D0CAC1")
+            dotOff = c("#A39C94")
+            green = c("#17683D")
+            red = c("#B3342B")
+            amber = c("#A15C00")
+            btn = c("#1A1816")
+            onBtn = c("#F6F3EF")
+            busy = c("#57514B")
+            rippleColor = 0x22000000
+        }
+    }
 
     private val medium by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
     private val light by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
@@ -94,6 +136,7 @@ class MainActivity : Activity() {
     private var stack = "gvisor"
     private var autoStart = false
     private var sortMode = 0
+    private var themeMode = 0
     private var query = ""
     private var logLevel = "warn"
     private var dnsStrategy = "ipv4_only"
@@ -139,12 +182,32 @@ class MainActivity : Activity() {
     private data class PingTarget(val id: String, val name: String, val link: String)
 
     override fun onCreate(state: Bundle?) {
+        val mode = getSharedPreferences("lite", Context.MODE_PRIVATE).getInt("theme", 0)
+        dark = when (mode) {
+            1 -> false
+            2 -> true
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        setTheme(
+            if (dark) {
+                android.R.style.Theme_Material_NoActionBar
+            } else {
+                android.R.style.Theme_Material_Light_NoActionBar
+            },
+        )
         super.onCreate(state)
+        applyPalette()
         window.setBackgroundDrawable(ColorDrawable(bg))
         window.statusBarColor = bg
         window.navigationBarColor = bg
+        var flags = 0
+        if (!dark) {
+            flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= 26) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
         @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        window.decorView.systemUiVisibility = flags
         load()
         buildUi()
         renderList()
@@ -185,7 +248,7 @@ class MainActivity : Activity() {
 
     private fun dot(filled: Boolean, color: Int): View = View(this).apply { background = dotBg(filled, color) }
 
-    private fun ripple(): RippleDrawable = RippleDrawable(ColorStateList.valueOf(0x22000000), null, null)
+    private fun ripple(): RippleDrawable = RippleDrawable(ColorStateList.valueOf(rippleColor), null, null)
 
     private fun styleDialog(dialog: AlertDialog) {
         dialog.window?.setBackgroundDrawable(roundBg(surface, 20))
@@ -351,6 +414,7 @@ class MainActivity : Activity() {
         stack = if (sp.getString("stack", "gvisor") == "system") "system" else "gvisor"
         autoStart = sp.getBoolean("autostart", false)
         sortMode = sp.getInt("sort", 0).coerceIn(0, 2)
+        themeMode = sp.getInt("theme", 0).coerceIn(0, 2)
         logLevel = sp.getString("log", "warn") ?: "warn"
         dnsStrategy = sp.getString("dnsStrategy", "ipv4_only") ?: "ipv4_only"
         blockIpv6 = sp.getBoolean("blockIpv6", false)
@@ -784,9 +848,9 @@ class MainActivity : Activity() {
         this.text = text
         textSize = 14f
         typeface = medium
-        setTextColor(Color.WHITE)
+        setTextColor(onBtn)
         gravity = Gravity.CENTER
-        background = roundBg(ink, 12)
+        background = roundBg(btn, 12)
         foreground = ripple()
         isClickable = true
         isFocusable = true
@@ -830,12 +894,12 @@ class MainActivity : Activity() {
                 "connecting" -> {
                     connectBtn.text = "Подключение$dots"
                     connectBtn.background = roundBg(busy, 18)
-                    connectBtn.setTextColor(Color.WHITE)
+                    connectBtn.setTextColor(onBtn)
                 }
                 else -> {
                     connectBtn.text = "Подключить"
-                    connectBtn.background = roundBg(ink, 18)
-                    connectBtn.setTextColor(Color.WHITE)
+                    connectBtn.background = roundBg(btn, 18)
+                    connectBtn.setTextColor(onBtn)
                 }
             }
         } else if (buttonState == "connecting") {
@@ -940,6 +1004,7 @@ class MainActivity : Activity() {
             "Приложения через VPN",
             if (allowedApps.isEmpty()) "Сейчас: все приложения" else "Сейчас: ${allowedApps.size} прил.",
         ) { showAppPicker() }
+        row("Тема", themeLabel(themeMode)) { chooseTheme() }
         row("Продвинутые настройки", "MTU, DNS, стек, логи, пинг, автозапуск") { showAdvancedSettings() }
         row("Сбросить пинг", "Очистить результаты у всех ключей") {
             confirm("Очистить результаты пинга у всех ключей?", "Очистить") { resetPings() }
@@ -952,6 +1017,29 @@ class MainActivity : Activity() {
             .setTitle("Настройки")
             .setView(box)
             .setNegativeButton("Закрыть", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+    }
+
+    private fun themeLabel(mode: Int): String = when (mode) {
+        1 -> "Сейчас: светлая"
+        2 -> "Сейчас: тёмная"
+        else -> "Сейчас: как в системе"
+    }
+
+    private fun chooseTheme() {
+        val names = arrayOf("Как в системе", "Светлая", "Тёмная")
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Тема")
+            .setSingleChoiceItems(names, themeMode.coerceIn(0, 2)) { d, which ->
+                themeMode = which
+                sp.edit().putInt("theme", which).apply()
+                d.dismiss()
+                // Activity пересоздастся и подхватит новую палитру.
+                recreate()
+            }
+            .setNegativeButton("Отмена", null)
             .create()
         dialog.show()
         styleDialog(dialog)
@@ -980,6 +1068,7 @@ class MainActivity : Activity() {
             this.text = text
             textSize = 14f
             setTextColor(ink)
+            buttonTintList = ColorStateList.valueOf(ink)
             isChecked = value
             setPadding(0, dp(8), 0, 0)
         }
@@ -1275,6 +1364,7 @@ class MainActivity : Activity() {
             row.addView(
                 CheckBox(this@MainActivity).apply {
                     isChecked = entry.pkg in checked
+                    buttonTintList = ColorStateList.valueOf(ink)
                     isClickable = false
                     isFocusable = false
                 },
@@ -2027,8 +2117,8 @@ class MainActivity : Activity() {
     private fun flushSave(timeoutMs: Long) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) {
-            val busy = synchronized(saveLock) { saveRunning || pendingSave != null }
-            if (!busy) return
+            val working = synchronized(saveLock) { saveRunning || pendingSave != null }
+            if (!working) return
             runCatching { Thread.sleep(15) }
         }
     }

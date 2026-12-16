@@ -36,7 +36,7 @@ object Parser {
         c.connectTimeout = 15000
         c.readTimeout = 15000
         c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", "Cazus/3.1")
+        c.setRequestProperty("User-Agent", "Cazus/3.2")
         try {
             val code = c.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
