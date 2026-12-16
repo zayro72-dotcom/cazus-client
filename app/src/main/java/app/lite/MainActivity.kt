@@ -383,6 +383,7 @@ class MainActivity : Activity() {
     private lateinit var connectBtn: TextView
     private lateinit var searchRow: LinearLayout
     private lateinit var searchInput: EditText
+    private lateinit var searchClear: TextView
 
     private data class PingTarget(val id: String, val name: String, val link: String)
 
@@ -417,6 +418,34 @@ class MainActivity : Activity() {
         buildUi()
         updateStatus()
         loadData()
+    }
+
+    // «Назад»: сначала очищаем поиск и сворачиваем все профили, только потом выходим.
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (query.isNotEmpty() || (::searchInput.isInitialized && searchInput.text?.isNotEmpty() == true)) {
+            searchInput.setText("")
+            query = ""
+            uiHandler.removeCallbacks(searchRunnable)
+            renderList()
+            return
+        }
+        val anyOpen = profiles.any {
+            val n = it.optJSONArray("keys")?.length() ?: 0
+            n > 0 && it.optString("id") !in collapsedProfiles
+        }
+        if (anyOpen || expandedId.isNotEmpty()) {
+            for (profile in profiles) {
+                if ((profile.optJSONArray("keys")?.length() ?: 0) > 0) {
+                    collapsedProfiles.add(profile.optString("id"))
+                }
+            }
+            expandedId = ""
+            saveCollapsed()
+            renderList()
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onResume() {
@@ -621,6 +650,9 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val value = s?.toString().orEmpty()
+                    if (::searchClear.isInitialized) {
+                        searchClear.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+                    }
                     if (value == query) return
                     query = value
                     uiHandler.removeCallbacks(searchRunnable)
@@ -628,7 +660,24 @@ class MainActivity : Activity() {
                 }
             })
         }
-        searchRow.addView(searchInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
+        searchRow.addView(searchInput, LinearLayout.LayoutParams(0, dp(40), 1f))
+        searchClear = TextView(this).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(muted)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, 0, 0)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                searchInput.setText("")
+                query = ""
+                uiHandler.removeCallbacks(searchRunnable)
+                renderList()
+            }
+        }
+        searchRow.addView(searchClear, LinearLayout.LayoutParams(dp(36), dp(40)))
         root.addView(searchRow)
 
         // Заметный прогресс пинга с кнопкой «Отмена».
@@ -1027,7 +1076,7 @@ class MainActivity : Activity() {
                         softButton("Показать ещё ($rest)").apply {
                             setOnClickListener {
                                 shownCount[pid] = next
-                                renderList()
+                                renderList(true)
                             }
                         },
                         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -1706,7 +1755,7 @@ class MainActivity : Activity() {
             conn.readTimeout = timeout
             conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "Cazus/4.0")
+            conn.setRequestProperty("User-Agent", "Cazus/4.1")
             conn.setRequestProperty("Connection", "close")
             conn.connect()
             val code = conn.responseCode
