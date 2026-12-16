@@ -90,13 +90,31 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
       - name: Unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace > test.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "===== ПРИЧИНА ОШИБКИ (ТЕСТЫ) ====="
+            grep -nE "^(e: |ERROR|error:|Caused by:|> Task .*FAILED|Unresolved|What went wrong)|FAILED|Tests? failed" test.log | head -60
+            echo "===== КОНЕЦ ПРИЧИНЫ ====="
+          fi
+          exit "$status"
       - name: Assemble release
         env:
           LITE_KEYSTORE_PASSWORD: ${{ secrets.LITE_KEYSTORE_PASSWORD }}
           LITE_KEY_ALIAS: ${{ secrets.LITE_KEY_ALIAS }}
           LITE_KEY_PASSWORD: ${{ secrets.LITE_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle :app:assembleRelease --no-daemon --stacktrace > build.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "===== ПРИЧИНА ОШИБКИ ====="
+            grep -nE "^(e: |ERROR|error:|Caused by:|> Task .*FAILED|Unresolved|What went wrong)" build.log | head -60
+            echo "===== КОНЕЦ ПРИЧИНЫ ====="
+          fi
+          exit "$status"
       - name: Show APKs
         run: ls -l app/build/outputs/apk/release/
       - uses: actions/upload-artifact@v4
