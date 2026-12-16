@@ -275,6 +275,8 @@ class MainActivity : Activity() {
     @Volatile private var pingStatus = ""
 
     private lateinit var listContainer: LinearLayout
+    private lateinit var listScroll: ScrollView
+    private var pendingScrollY = 0
     private lateinit var pingBanner: LinearLayout
     private lateinit var pingBannerText: TextView
     private lateinit var statusText: TextView
@@ -421,16 +423,21 @@ class MainActivity : Activity() {
         )
         titles.addView(title)
         titles.addView(statusRow)
-        val more = TextView(this).apply {
-            text = "⋮"
-            textSize = 26f
+        val settingsBtn = TextView(this).apply {
+            text = "Настройки"
+            textSize = 13f
+            typeface = medium
             setTextColor(ink)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(2), dp(14), dp(8))
-            setOnClickListener { showOverflow(it) }
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundBg(soft, 12)
+            foreground = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showSettings() }
         }
         top.addView(titles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(more, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        top.addView(settingsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(top)
 
         searchRow = LinearLayout(this).apply {
@@ -515,6 +522,7 @@ class MainActivity : Activity() {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
         }
+        listScroll = scroll
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(12), dp(16))
@@ -525,10 +533,23 @@ class MainActivity : Activity() {
         )
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        val addProfileRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(dp(16), 0, dp(16), dp(4))
+        }
+        addProfileRow.addView(
+            softButton("Добавить профиль").apply { setOnClickListener { showAddProfileDialog() } },
+        )
+        root.addView(
+            addProfileRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(16))
+            setPadding(dp(16), dp(8), dp(16), dp(16))
         }
         val clip = TextView(this).apply {
             text = "+"
@@ -703,10 +724,9 @@ class MainActivity : Activity() {
     }
 
     private fun pingWeight(value: String): Int = when {
-        value.endsWith("мс") -> value.dropLast(3).trim().toIntOrNull() ?: Int.MAX_VALUE - 2
-        value.startsWith("✕") -> Int.MAX_VALUE - 1
-        // Ключи без результата («…» или пусто) — в самом конце списка.
-        else -> Int.MAX_VALUE
+        value.endsWith("мс") -> value.dropLast(3).trim().toIntOrNull() ?: Int.MAX_VALUE - 3
+        // «…» и пусто — между рабочими и нерабочими.
+        else -> if (value.startsWith("✕")) Int.MAX_VALUE else Int.MAX_VALUE - 2
     }
 
     private fun matches(key: JSONObject, q: String): Boolean {
@@ -742,16 +762,17 @@ class MainActivity : Activity() {
         return System.currentTimeMillis() - at > 7L * 24 * 60 * 60 * 1000
     }
 
-    private fun renderList() {
+    private fun renderList(keepScroll: Boolean = false) {
         renderGen++
         val gen = renderGen
+        pendingScrollY = if (keepScroll && ::listScroll.isInitialized) listScroll.scrollY else 0
         listContainer.removeAllViews()
         pingViews.clear()
         keyDots.clear()
         lastSelectedDotColor = Int.MIN_VALUE
-        val hasKeys = profiles.any { (it.optJSONArray("keys")?.length() ?: 0) > 0 }
-        searchRow.visibility = if (hasKeys) View.VISIBLE else View.GONE
-        if (!hasKeys) {
+        val hasProfiles = profiles.isNotEmpty()
+        searchRow.visibility = if (hasProfiles) View.VISIBLE else View.GONE
+        if (!hasProfiles) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -762,6 +783,7 @@ class MainActivity : Activity() {
                 textSize = 18f
                 setTextColor(ink)
                 typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
             }
             val sub = TextView(this).apply {
                 text = "Нажмите + внизу, чтобы вставить ключ\nили ссылку на профиль"
@@ -777,18 +799,16 @@ class MainActivity : Activity() {
         }
 
         val searching = query.trim().isNotEmpty()
-        var visible = 0
         var first = true
         // Всё, что появится ниже, собираем в очередь: первые 5 строк — сразу,
         // остальные добавляются порциями по кадру, чтобы интерфейс не замирал.
         val queue = mutableListOf<() -> Unit>()
         for (profile in profiles) {
             val keys = profile.optJSONArray("keys") ?: continue
-            if (keys.length() == 0) continue
             val pid = profile.optString("id")
             val items = orderedKeys(keys)
-            if (items.isEmpty()) continue
-            visible += items.size
+            if (searching && items.isEmpty()) continue
+            if (keys.length() > 0 && items.isEmpty()) continue
 
             val collapsed = !searching && pid in collapsedProfiles
             val isFirst = first
@@ -796,6 +816,19 @@ class MainActivity : Activity() {
             queue.add { listContainer.addView(profileHeader(profile, pid, count, collapsed, isFirst)) }
             first = false
             if (collapsed) continue
+            if (items.isEmpty()) {
+                queue.add {
+                    listContainer.addView(
+                        TextView(this).apply {
+                            text = "Пока нет ключей"
+                            textSize = 13f
+                            setTextColor(muted)
+                            setPadding(dp(30), dp(6), dp(8), dp(10))
+                        },
+                    )
+                }
+                continue
+            }
 
             val limit = if (searching) SEARCH_LIMIT else (shownCount[pid] ?: PAGE_SIZE)
             val shown = minOf(limit, items.size)
@@ -834,7 +867,7 @@ class MainActivity : Activity() {
             }
         }
 
-        if (visible == 0) {
+        if (queue.isEmpty()) {
             val empty = TextView(this).apply {
                 text = "Ничего не найдено"
                 textSize = 14f
@@ -860,7 +893,13 @@ class MainActivity : Activity() {
                     queue[index]()
                     index++
                 }
-                if (index < queue.size) uiHandler.postDelayed(this, 8)
+                if (index < queue.size) {
+                    uiHandler.postDelayed(this, 8)
+                } else if (pendingScrollY > 0 && ::listScroll.isInitialized) {
+                    val y = pendingScrollY
+                    pendingScrollY = 0
+                    listScroll.post { listScroll.scrollY = y }
+                }
             }
         }
         step.run()
@@ -906,10 +945,95 @@ class MainActivity : Activity() {
             setTextColor(muted)
             setPadding(dp(6), 0, 0, 0)
         }
+        val menuBtn = TextView(this).apply {
+            text = "⋯"
+            textSize = 22f
+            setTextColor(ink)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, dp(4), 0)
+            foreground = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showProfileMenu(it, profile, pid) }
+        }
         header.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(info)
         header.addView(chevron)
+        header.addView(menuBtn, LinearLayout.LayoutParams(dp(40), dp(34)))
         return header
+    }
+
+    private fun showProfileMenu(anchor: View, profile: JSONObject, pid: String) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "Пинг")
+        if (dualReady()) popup.menu.add(0, 2, 1, "Двойной пинг")
+        popup.menu.add(0, 3, 2, "Обновить")
+        val sort = popup.menu.addSubMenu(0, 100, 3, "Сортировка")
+        sort.add(0, 101, 0, "По умолчанию")
+        sort.add(0, 102, 1, "По пингу")
+        sort.add(0, 103, 2, "По имени")
+        popup.menu.add(0, 4, 4, "Удалить несколько ключей")
+        popup.menu.add(0, 5, 5, "Удалить нерабочие ключи")
+        popup.menu.add(0, 6, 6, "Удалить все, кроме рабочих")
+        popup.menu.add(0, 7, 7, "Удалить профиль")
+        popup.setOnMenuItemClickListener { item ->
+            if (!Data.loaded) {
+                toast("Загрузка…")
+                return@setOnMenuItemClickListener true
+            }
+            when (item.itemId) {
+                1 -> pingProfile(profile)
+                2 -> dualPingProfile(profile)
+                3 -> refreshProfile(profile)
+                4 -> showDeleteSomeKeys(profile)
+                5 -> confirmDeleteFailedIn(profile)
+                6 -> confirmDeleteExceptWorkingIn(profile)
+                7 -> confirm("Удалить профиль «${profile.optString("name", "Профиль")}» и все его ключи?") {
+                    deleteProfile(profile)
+                }
+                101 -> setSort(0)
+                102 -> setSort(1)
+                103 -> setSort(2)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun profileTargets(profile: JSONObject): List<PingTarget> {
+        val list = mutableListOf<PingTarget>()
+        val keys = profile.optJSONArray("keys") ?: return list
+        for (i in 0 until keys.length()) {
+            val key = keys.getJSONObject(i)
+            list.add(PingTarget(key.optString("id"), key.optString("name", "Ключ"), key.optString("link")))
+        }
+        return list
+    }
+
+    private fun pingProfile(profile: JSONObject) {
+        if (pinging) {
+            toast("Идёт проверка…")
+            return
+        }
+        val targets = profileTargets(profile)
+        if (targets.isEmpty()) {
+            toast("Нет ключей")
+            return
+        }
+        startPing(targets)
+    }
+
+    private fun dualPingProfile(profile: JSONObject) {
+        if (pinging) {
+            toast("Идёт проверка…")
+            return
+        }
+        val targets = profileTargets(profile)
+        if (targets.isEmpty()) {
+            toast("Нет ключей")
+            return
+        }
+        dualPing(targets)
     }
 
     private fun addKeyRow(key: JSONObject) {
@@ -967,7 +1091,7 @@ class MainActivity : Activity() {
             foreground = ripple()
             setOnClickListener {
                 expandedId = if (expandedId == keyId) "" else keyId
-                renderList()
+                renderList(true)
             }
         }
         row.addView(
@@ -1348,6 +1472,21 @@ class MainActivity : Activity() {
         row("Сбросить настройки", "Вернуть значения по умолчанию") {
             confirm("Вернуть все настройки к значениям по умолчанию?", "Сбросить") { resetSettings() }
         }
+        row("Экспорт профилей", "Сохранить ключи в JSON-файл") { exportProfiles() }
+        row("Импорт профилей", "Загрузить ключи из JSON-файла") { importProfiles() }
+        row("Импорт QR из картинки", "Распознать ключ из QR-кода") { importQrImage() }
+        row("Связь с автором", "Telegram: @okinfa") {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/okinfa"))
+            runCatching { startActivity(intent) }.onFailure { toast("@okinfa") }
+        }
+        box.addView(
+            TextView(this).apply {
+                text = "Клиент не передаёт никакие данные (и не может): он работает локально на вашем устройстве. Используйте только те ключи, которым доверяете."
+                textSize = 11f
+                setTextColor(muted)
+                setPadding(0, dp(14), 0, dp(4))
+            },
+        )
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Настройки")
@@ -1402,7 +1541,7 @@ class MainActivity : Activity() {
             conn.readTimeout = timeout
             conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "Cazus/3.7")
+            conn.setRequestProperty("User-Agent", "Cazus/3.8")
             conn.setRequestProperty("Connection", "close")
             conn.connect()
             val code = conn.responseCode
@@ -2177,6 +2316,99 @@ class MainActivity : Activity() {
 
     // ---- добавление ключа ----
 
+    private fun showAddProfileDialog() {
+        if (!Data.loaded) {
+            toast("Загрузка…")
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val nameInput = EditText(this).apply {
+            hint = "Название профиля"
+            textSize = 15f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setSingleLine()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
+        }
+        val keysInput = EditText(this).apply {
+            hint = "Ключи или ссылка на профиль (необязательно)"
+            textSize = 15f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 3
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
+        }
+        box.addView(
+            nameInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        box.addView(
+            keysInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) },
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Добавить профиль")
+            .setView(box)
+            .setPositiveButton("Создать", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val name = nameInput.text.toString().trim()
+            val content = keysInput.text.toString().trim()
+            if (name.isEmpty()) {
+                toast("Введите название профиля")
+            } else if (profiles.any { it.optString("name").equals(name, ignoreCase = true) }) {
+                toast("Профиль с таким названием уже есть")
+            } else if (content.startsWith("http://") || content.startsWith("https://")) {
+                dialog.dismiss()
+                toast("Загрузка профиля…")
+                Thread {
+                    val result = runCatching { Parser.links(Parser.fetch(content)) }
+                    runOnUiThread {
+                        result.onSuccess { links ->
+                            if (links.isEmpty()) {
+                                toast("В профиле нет подходящих ключей")
+                            } else {
+                                val profile = newProfile(name, content, links)
+                                profiles.add(0, profile)
+                                collapsedProfiles.remove(profile.optString("id"))
+                                ensureSelection()
+                                save()
+                                renderList()
+                                toast("Добавлен профиль: ${links.size} ключ(ей)")
+                            }
+                        }.onFailure { toast("Ошибка загрузки: ${it.message ?: "сеть"}") }
+                    }
+                }.start()
+            } else {
+                val links = if (content.isEmpty()) emptyList() else Parser.links(content)
+                if (content.isNotEmpty() && links.isEmpty()) {
+                    toast("Не удалось распознать ключи")
+                } else {
+                    val profile = newProfile(name, "", links)
+                    profiles.add(0, profile)
+                    collapsedProfiles.remove(profile.optString("id"))
+                    ensureSelection()
+                    save()
+                    renderList()
+                    dialog.dismiss()
+                    toast(if (links.isEmpty()) "Профиль создан" else "Добавлен профиль: ${links.size} ключ(ей)")
+                }
+            }
+        }
+    }
+
     private fun showAddDialog() {
         if (!Data.loaded) {
             toast("Загрузка…")
@@ -2409,6 +2641,14 @@ class MainActivity : Activity() {
             return
         }
         val profile = findProfileOfKey(keyId) ?: return
+        refreshProfile(profile)
+    }
+
+    private fun refreshProfile(profile: JSONObject) {
+        if (pinging) {
+            toast("Идёт проверка…")
+            return
+        }
         val source = profile.optString("source")
         if (source.isBlank()) {
             toast("Нет ссылки для обновления")
@@ -2428,7 +2668,7 @@ class MainActivity : Activity() {
                         applyRefresh(profile, links)
                         ensureSelection()
                         save()
-                        renderList()
+                        renderList(true)
                         toast("Обновлено: ${profile.optJSONArray("keys")?.length() ?: 0} ключ(ей)")
                     }
                 }.onFailure {
@@ -2653,6 +2893,130 @@ class MainActivity : Activity() {
         toast("Удалено ключей: $removed")
     }
 
+    private fun confirmDeleteFailedIn(profile: JSONObject) {
+        val keys = profile.optJSONArray("keys") ?: return
+        var count = 0
+        for (i in 0 until keys.length()) {
+            if (keys.getJSONObject(i).optString("ping").startsWith("✕")) count++
+        }
+        if (count == 0) {
+            toast("Нет нерабочих ключей")
+            return
+        }
+        confirm("Удалить $count нерабочих ключ(ей) из этого профиля?", "Удалить") {
+            deleteInProfile(profile) { it.optString("ping").startsWith("✕") }
+        }
+    }
+
+    private fun confirmDeleteExceptWorkingIn(profile: JSONObject) {
+        val keys = profile.optJSONArray("keys") ?: return
+        var working = 0
+        var other = 0
+        for (i in 0 until keys.length()) {
+            if (keys.getJSONObject(i).optString("ping").endsWith("мс")) working++ else other++
+        }
+        if (other == 0) {
+            toast(if (working == 0) "Нет ключей" else "Все ключи рабочие")
+            return
+        }
+        val note = if (pinging) "Очередь пинга будет остановлена. " else ""
+        confirm(
+            "${note}Оставить только рабочие ключи? Останется: $working, будет удалено: $other.",
+            "Удалить",
+        ) {
+            if (pinging) {
+                pingCancelled = true
+                pingStatus = "Отмена…"
+            }
+            deleteInProfile(profile) { it.optString("ping").endsWith("мс") }
+        }
+    }
+
+    private fun deleteInProfile(profile: JSONObject, keep: (JSONObject) -> Boolean) {
+        val keys = profile.optJSONArray("keys") ?: return
+        val fresh = JSONArray()
+        val removedIds = mutableSetOf<String>()
+        for (i in 0 until keys.length()) {
+            val key = keys.getJSONObject(i)
+            if (keep(key)) fresh.put(key) else removedIds.add(key.optString("id"))
+        }
+        profile.put("keys", fresh)
+        if (fresh.length() == 0) profiles.remove(profile)
+        invalidateIndex()
+        lowerCache.clear()
+        if (selectedId in removedIds) {
+            selectedId = firstKey()?.optString("id") ?: ""
+            if (Main.state == "on" || Main.state == "connecting") {
+                runCatching { startService(Intent(this, VpnSvc::class.java).setAction("stop")) }
+            }
+        }
+        if (expandedId in removedIds) expandedId = ""
+        ensureSelection()
+        save()
+        renderList()
+        updateStatus()
+        toast("Удалено ключей: ${removedIds.size}")
+    }
+
+    private fun showDeleteSomeKeys(profile: JSONObject) {
+        val keys = profile.optJSONArray("keys") ?: return
+        val ids = mutableListOf<String>()
+        val names = mutableListOf<String>()
+        for (i in 0 until keys.length()) {
+            val key = keys.getJSONObject(i)
+            ids.add(key.optString("id"))
+            names.add(key.optString("name", "Ключ"))
+        }
+        if (ids.isEmpty()) {
+            toast("Нет ключей")
+            return
+        }
+        val checked = BooleanArray(ids.size)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Удалить несколько ключей")
+            .setMultiChoiceItems(names.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Удалить", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val removeIds = mutableSetOf<String>()
+            for (i in ids.indices) if (checked[i]) removeIds.add(ids[i])
+            if (removeIds.isEmpty()) {
+                toast("Ничего не выбрано")
+            } else {
+                dialog.dismiss()
+                deleteIdsFromProfile(profile, removeIds)
+            }
+        }
+    }
+
+    private fun deleteIdsFromProfile(profile: JSONObject, removeIds: Set<String>) {
+        val keys = profile.optJSONArray("keys") ?: return
+        val fresh = JSONArray()
+        for (i in 0 until keys.length()) {
+            val key = keys.getJSONObject(i)
+            if (key.optString("id") !in removeIds) fresh.put(key)
+        }
+        profile.put("keys", fresh)
+        if (fresh.length() == 0) profiles.remove(profile)
+        invalidateIndex()
+        lowerCache.clear()
+        if (selectedId in removeIds) {
+            selectedId = firstKey()?.optString("id") ?: ""
+            if (Main.state == "on" || Main.state == "connecting") {
+                runCatching { startService(Intent(this, VpnSvc::class.java).setAction("stop")) }
+            }
+        }
+        if (expandedId in removeIds) expandedId = ""
+        ensureSelection()
+        save()
+        renderList()
+        updateStatus()
+        toast("Удалено ключей: ${removeIds.size}")
+    }
+
     private fun confirmDeleteProfile() {
         if (pinging) {
             toast("Идёт проверка…")
@@ -2831,7 +3195,7 @@ class MainActivity : Activity() {
         selectedId = id
         expandedId = ""
         save()
-        renderList()
+        renderList(true)
         if (Main.state == "on" || Main.state == "connecting") {
             val key = findKey(id) ?: return
             val cfg = buildCfg(key) ?: return
