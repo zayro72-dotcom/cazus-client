@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
@@ -43,6 +44,13 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.QRCodeWriter
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.BitMatrix
+import com.google.zxing.common.HybridBinarizer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -130,6 +138,7 @@ class MainActivity : Activity() {
     private val strategyNames = listOf("Только IPv4", "Сначала IPv4", "Сначала IPv6", "Только IPv6")
     private val logValues = listOf("warn", "info", "debug", "error")
     private val logNames = listOf("warn — только проблемы", "info — обычный", "debug — подробный", "error — только ошибки")
+    private val subAutoNames = listOf("Выкл", "При запуске", "Раз в 12 часов", "Раз в сутки")
 
     private var selectedId = ""
     private var expandedId = ""
@@ -146,6 +155,10 @@ class MainActivity : Activity() {
     private var blockIpv6 = false
     private var autoDetect = true
     private var localDirect = true
+    private var routeDirect: List<String> = emptyList()
+    private var routeProxy: List<String> = emptyList()
+    private var subAuto = 0
+    private var sniff = false
     private var reloadOnNet = true
     private var pingTimeout = 3000
     private var pingThreads = 8
@@ -156,6 +169,7 @@ class MainActivity : Activity() {
     private var dualWhite = ""
     private var lastButtonState: String? = null
     private var pendingAction: (() -> Unit)? = null
+    private var qrToSave = ""
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
@@ -311,6 +325,7 @@ class MainActivity : Activity() {
         updateStatus()
         uiHandler.removeCallbacks(failoverRunnable)
         uiHandler.postDelayed(failoverRunnable, 5000)
+        maybeAutoUpdate(true)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -559,6 +574,10 @@ class MainActivity : Activity() {
         blockIpv6 = sp.getBoolean("blockIpv6", false)
         autoDetect = sp.getBoolean("autoDetect", true)
         localDirect = sp.getBoolean("localDirect", true)
+        routeDirect = (sp.getStringSet("routeDirect", emptySet()) ?: emptySet()).sorted()
+        routeProxy = (sp.getStringSet("routeProxy", emptySet()) ?: emptySet()).sorted()
+        subAuto = sp.getInt("subAuto", 0).coerceIn(0, 3)
+        sniff = sp.getBoolean("sniff", false)
         reloadOnNet = sp.getBoolean("reloadOnNet", true)
         failover = sp.getBoolean("failover", false)
         pingTimeout = sp.getInt("pingTimeout", 3000).coerceIn(500, 15000)
@@ -615,6 +634,7 @@ class MainActivity : Activity() {
                 ensureSelection()
                 renderList()
                 updateStatus()
+                maybeAutoUpdate(false)
                 if (pingOnStart) {
                     connectBtn.postDelayed({ if (!isFinishing && Data.loaded && firstKey() != null) pingAll() }, 1500)
                 }
@@ -999,6 +1019,13 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { marginStart = dp(8) },
             )
+            refreshRow.addView(
+                softButton("QR").apply {
+                    setOnClickListener { showKeyQr(key) }
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginStart = dp(8) },
+            )
             actions.addView(
                 refreshRow,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
@@ -1160,7 +1187,8 @@ class MainActivity : Activity() {
         popup.menu.add(0, 5, 7, "Удалить профиль")
         popup.menu.add(0, 6, 8, "Экспорт профилей")
         popup.menu.add(0, 7, 9, "Импорт профилей")
-        popup.menu.add(0, 8, 10, "Настройки")
+        popup.menu.add(0, 11, 10, "Импорт QR из картинки")
+        popup.menu.add(0, 8, 11, "Настройки")
         popup.setOnMenuItemClickListener { item ->
             if (!Data.loaded) {
                 toast("Загрузка…")
@@ -1176,6 +1204,7 @@ class MainActivity : Activity() {
                 5 -> confirmDeleteProfile()
                 6 -> exportProfiles()
                 7 -> importProfiles()
+                11 -> importQrImage()
                 8 -> showSettings()
                 101 -> setSort(0)
                 102 -> setSort(1)
@@ -1303,6 +1332,14 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(8) },
         )
+        row(
+            "Маршрутизация",
+            if (routeDirect.isEmpty() && routeProxy.isEmpty()) {
+                "Домены: пока только РФ и локальная сеть"
+            } else {
+                "Напрямую: ${routeDirect.size} · через VPN: ${routeProxy.size}"
+            },
+        ) { showRoutingSettings() }
         row("Тема", themeLabel(themeMode)) { chooseTheme() }
         row("Продвинутые настройки", "MTU, DNS, стек, логи, пинг, автозапуск") { showAdvancedSettings() }
         row("Сбросить пинг", "Очистить результаты у всех ключей") {
@@ -1365,7 +1402,7 @@ class MainActivity : Activity() {
             conn.readTimeout = timeout
             conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "Cazus/3.6")
+            conn.setRequestProperty("User-Agent", "Cazus/3.7")
             conn.setRequestProperty("Connection", "close")
             conn.connect()
             val code = conn.responseCode
@@ -1476,6 +1513,84 @@ class MainActivity : Activity() {
         }
     }
 
+    // Конструктор маршрутизации: домены напрямую и только через VPN.
+    private fun showRoutingSettings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        fun area(value: List<String>, hintText: String) = EditText(this).apply {
+            setText(value.joinToString("\n"))
+            hint = hintText
+            textSize = 14f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 3
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+        }
+        box.addView(
+            TextView(this).apply {
+                text = "Домены напрямую (по одному в строке)"
+                textSize = 12f
+                setTextColor(muted)
+                setPadding(0, 0, 0, dp(4))
+            },
+        )
+        val directInput = area(routeDirect, "например: ozon.ru")
+        box.addView(
+            directInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        box.addView(
+            TextView(this).apply {
+                text = "Домены только через VPN (по одному в строке)"
+                textSize = 12f
+                setTextColor(muted)
+                setPadding(0, dp(10), 0, dp(4))
+            },
+        )
+        val proxyInput = area(routeProxy, "например: google.com")
+        box.addView(
+            proxyInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Маршрутизация")
+            .setView(box)
+            .setPositiveButton("Сохранить", null)
+            .setNeutralButton("Очистить", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            fun parse(text: String): List<String> = text.lineSequence()
+                .map { it.trim().lowercase().removePrefix("*.").removePrefix(".") }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toList()
+            routeDirect = parse(directInput.text.toString())
+            routeProxy = parse(proxyInput.text.toString())
+            sp.edit()
+                .putStringSet("routeDirect", routeDirect.toSet())
+                .putStringSet("routeProxy", routeProxy.toSet())
+                .apply()
+            dialog.dismiss()
+            toast("Маршрутизация сохранена. Переподключите VPN.")
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            routeDirect = emptyList()
+            routeProxy = emptyList()
+            sp.edit().remove("routeDirect").remove("routeProxy").apply()
+            dialog.dismiss()
+            toast("Маршрутизация очищена")
+        }
+    }
+
     private fun showAdvancedSettings() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1554,10 +1669,19 @@ class MainActivity : Activity() {
         box.addView(reload)
         val fo = check("Автопереключение ключа при обрыве", failover)
         box.addView(fo)
+        val sn = check("Определять домен (sniff) для правил маршрутизации", sniff)
+        box.addView(sn)
         val auto = check("Включать VPN после перезагрузки", autoStart)
         box.addView(auto)
         val pingStart = check("Пинговать ключи при запуске", pingOnStart)
         box.addView(pingStart)
+
+        box.addView(label("Автообновление подписок"))
+        val subSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, subAutoNames)
+            setSelection(subAuto.coerceIn(0, subAutoNames.size - 1))
+        }
+        full(subSpin)
 
         box.addView(label("Таймаут пинга, мс (500–15000)"))
         val timeoutInput = input(pingTimeout.toString())
@@ -1583,6 +1707,8 @@ class MainActivity : Activity() {
                 localDirect = local.isChecked
                 reloadOnNet = reload.isChecked
                 failover = fo.isChecked
+                sniff = sn.isChecked
+                subAuto = subSpin.selectedItemPosition.coerceIn(0, subAutoNames.size - 1)
                 val wasAuto = autoStart
                 autoStart = auto.isChecked
                 pingOnStart = pingStart.isChecked
@@ -1600,6 +1726,8 @@ class MainActivity : Activity() {
                     .putBoolean("localDirect", localDirect)
                     .putBoolean("reloadOnNet", reloadOnNet)
                     .putBoolean("failover", failover)
+                    .putBoolean("sniff", sniff)
+                    .putInt("subAuto", subAuto)
                     .putBoolean("autostart", autoStart)
                     .putBoolean("pingOnStart", pingOnStart)
                     .putInt("pingTimeout", pingTimeout)
@@ -1654,6 +1782,8 @@ class MainActivity : Activity() {
         localDirect = true
         reloadOnNet = true
         failover = false
+        sniff = false
+        subAuto = 0
         pingTimeout = 3000
         pingThreads = 8
         pingOnStart = false
@@ -1671,6 +1801,8 @@ class MainActivity : Activity() {
             .putBoolean("localDirect", localDirect)
             .putBoolean("reloadOnNet", reloadOnNet)
             .putBoolean("failover", failover)
+            .putBoolean("sniff", sniff)
+            .putInt("subAuto", subAuto)
             .putInt("pingTimeout", pingTimeout)
             .putInt("pingThreads", pingThreads)
             .putBoolean("pingOnStart", pingOnStart)
@@ -1912,6 +2044,133 @@ class MainActivity : Activity() {
                 hint.visibility = View.GONE
                 listView.visibility = View.VISIBLE
                 applyFilter(search.text?.toString().orEmpty())
+            }
+        }.start()
+    }
+
+    // ---- QR ----
+
+    private fun makeQrBitmap(text: String, size: Int): Bitmap? = runCatching {
+        val matrix: BitMatrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+        val w = matrix.width
+        val h = matrix.height
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            val offset = y * w
+            for (x in 0 until w) {
+                pixels[offset + x] = if (matrix.get(x, y)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            }
+        }
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.setPixels(pixels, 0, w, 0, 0, w, h) }
+    }.getOrNull()
+
+    private fun decodeQr(bitmap: Bitmap): String? {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val source = RGBLuminanceSource(w, h, pixels)
+        val binary = BinaryBitmap(HybridBinarizer(source))
+        return runCatching { MultiFormatReader().decode(binary).text }.getOrNull()
+    }
+
+    private fun showKeyQr(key: JSONObject) {
+        val link = key.optString("link")
+        if (link.isEmpty()) {
+            toast("Нет ссылки")
+            return
+        }
+        val size = dp(260)
+        val bitmap = makeQrBitmap(link, size) ?: run {
+            toast("Не удалось создать QR")
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageBitmap(bitmap)
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        box.addView(
+            image,
+            LinearLayout.LayoutParams(size + dp(16), size + dp(16)),
+        )
+        box.addView(
+            TextView(this).apply {
+                text = key.optString("name", "Ключ")
+                textSize = 13f
+                setTextColor(muted)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, 0)
+            },
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("QR-код ключа")
+            .setView(box)
+            .setPositiveButton("Закрыть", null)
+            .setNeutralButton("Сохранить PNG", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            qrToSave = link
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/png"
+                putExtra(Intent.EXTRA_TITLE, "cazus-qr.png")
+            }
+            runCatching { startActivityForResult(intent, REQ_QR_SAVE) }
+                .onFailure { toast("Нет файлового менеджера") }
+        }
+    }
+
+    private fun writeQr(uri: Uri) {
+        val text = qrToSave
+        if (text.isEmpty()) return
+        toast("Сохранение QR…")
+        Thread {
+            val ok = runCatching {
+                val bitmap = makeQrBitmap(text, 900) ?: error("qr")
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } ?: error("нет доступа")
+            }.isSuccess
+            runOnUiThread { toast(if (ok) "QR-код сохранён" else "Ошибка сохранения QR") }
+        }.start()
+    }
+
+    private fun importQrImage() {
+        if (pinging) {
+            toast("Идёт проверка…")
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        runCatching { startActivityForResult(intent, REQ_QR_IMPORT) }
+            .onFailure { toast("Нет файлового менеджера") }
+    }
+
+    private fun readQrImport(uri: Uri) {
+        toast("Чтение QR…")
+        Thread {
+            val text = runCatching {
+                val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    ?: error("нет доступа")
+                decodeQr(bitmap)
+            }.getOrNull()
+            runOnUiThread {
+                if (text.isNullOrBlank()) {
+                    toast("QR-код не распознан")
+                } else {
+                    addInput(text.trim())
+                }
             }
         }.start()
     }
@@ -2179,9 +2438,9 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun refreshAllProfiles() {
+    private fun refreshAllProfiles(auto: Boolean = false) {
         if (pinging) {
-            toast("Идёт проверка…")
+            if (!auto) toast("Идёт проверка…")
             return
         }
         val targets = profiles.filter {
@@ -2209,6 +2468,9 @@ class MainActivity : Activity() {
                     val after = profile.optJSONArray("keys")?.length() ?: 0
                     if (after > before) added += after - before
                 }
+                if (auto && fetched.isNotEmpty()) {
+                    sp.edit().putLong("subAutoAt", System.currentTimeMillis()).apply()
+                }
                 ensureSelection()
                 save()
                 renderList()
@@ -2221,6 +2483,25 @@ class MainActivity : Activity() {
                 )
             }
         }.start()
+    }
+
+    // Автообновление подписок: при запуске или не чаще выбранного интервала.
+    private fun maybeAutoUpdate(fromResume: Boolean) {
+        if (subAuto == 0 || pinging || !Data.loaded) return
+        if (subAuto == 1 && fromResume) return
+        val hasHttp = profiles.any {
+            val s = it.optString("source")
+            (s.startsWith("http://") || s.startsWith("https://")) && (it.optJSONArray("keys")?.length() ?: 0) > 0
+        }
+        if (!hasHttp) return
+        val interval = when (subAuto) {
+            1 -> 0L
+            2 -> 12L * 60 * 60 * 1000
+            else -> 24L * 60 * 60 * 1000
+        }
+        val last = sp.getLong("subAutoAt", 0L)
+        if (interval > 0L && last > 0L && System.currentTimeMillis() - last < interval) return
+        refreshAllProfiles(true)
     }
 
     // ---- удаление ----
@@ -2599,7 +2880,21 @@ class MainActivity : Activity() {
             return null
         }
         return runCatching {
-            Cfg.build(cfg, ruDirect, dnsMode, mtu, stack, logLevel, dnsStrategy, blockIpv6, autoDetect, localDirect)
+            Cfg.build(
+                cfg,
+                ruDirect = ruDirect,
+                dnsMode = dnsMode,
+                mtu = mtu,
+                stack = stack,
+                logLevel = logLevel,
+                dnsStrategy = dnsStrategy,
+                blockIpv6 = blockIpv6,
+                autoDetect = autoDetect,
+                localDirect = localDirect,
+                directDomains = routeDirect,
+                proxyDomains = routeProxy,
+                sniff = sniff,
+            )
         }.getOrNull() ?: run {
             toast("Ошибка конфигурации")
             null
@@ -2699,6 +2994,14 @@ class MainActivity : Activity() {
             REQ_IMPORT -> {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) readImport(uri)
+            }
+            REQ_QR_SAVE -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) writeQr(uri)
+            }
+            REQ_QR_IMPORT -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) readQrImport(uri)
             }
         }
     }
@@ -3127,6 +3430,8 @@ class MainActivity : Activity() {
         private const val REQ_VPN = 1
         private const val REQ_EXPORT = 10
         private const val REQ_IMPORT = 11
+        private const val REQ_QR_SAVE = 12
+        private const val REQ_QR_IMPORT = 13
         private const val PAGE_SIZE = 25
         private const val RENDER_STEP = 5
         private const val PING_BATCH = 10

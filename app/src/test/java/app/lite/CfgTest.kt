@@ -119,6 +119,32 @@ class CfgTest {
         assertTrue(hasRule(withLocal, "domain_suffix"))
     }
 
+    @Test
+    fun domainRulesAreAdded() {
+        val cfg = JSONObject(
+            Cfg.build(
+                outbound(),
+                ruDirect = false,
+                directDomains = listOf(" Example.COM ", "*.ok.ru", ""),
+                proxyDomains = listOf("google.com"),
+            ),
+        )
+        val rules = cfg.getJSONObject("route").getJSONArray("rules")
+        var directFound = false
+        var proxyFound = false
+        for (i in 0 until rules.length()) {
+            val r = rules.getJSONObject(i)
+            if (!r.has("domain_suffix")) continue
+            val arr = r.getJSONArray("domain_suffix")
+            if (r.optString("outbound") == "direct" && arr.length() == 2 && arr.optString(0) == "example.com") {
+                directFound = true
+            }
+            if (r.optString("outbound") == "proxy" && arr.optString(0) == "google.com") proxyFound = true
+        }
+        assertTrue(directFound)
+        assertTrue(proxyFound)
+    }
+
     private fun hasRule(cfg: JSONObject, key: String): Boolean {
         val rules = cfg.getJSONObject("route").getJSONArray("rules")
         for (i in 0 until rules.length()) {

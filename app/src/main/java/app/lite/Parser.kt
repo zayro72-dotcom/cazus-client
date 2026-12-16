@@ -36,7 +36,7 @@ object Parser {
         c.connectTimeout = 15000
         c.readTimeout = 15000
         c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", "Cazus/3.6")
+        c.setRequestProperty("User-Agent", "Cazus/3.7")
         try {
             val code = c.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
@@ -78,8 +78,12 @@ object Parser {
 
     private fun transport(p: Map<String, String>): JSONObject? = when (p["type"]) {
         "ws" -> JSONObject().put("type", "ws").put("path", p["path"] ?: "/").apply { p["host"]?.let { put("headers", JSONObject().put("Host", it)) } }
-        "grpc" -> JSONObject().put("type", "grpc").put("service_name", p["serviceName"] ?: "")
+        "grpc" -> JSONObject().put("type", "grpc").put("service_name", p["serviceName"] ?: p["service_name"] ?: "")
         "httpupgrade" -> JSONObject().put("type", "httpupgrade").put("path", p["path"] ?: "/").apply { p["host"]?.let { put("host", it) } }
+        "http", "h2" -> JSONObject().put("type", "http").put("path", p["path"] ?: "/").apply {
+            val h = p["host"]
+            if (!h.isNullOrBlank()) put("host", JSONArray(listOf(h)))
+        }
         else -> null
     }
 

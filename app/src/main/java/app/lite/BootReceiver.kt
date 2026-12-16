@@ -45,6 +45,9 @@ class BootReceiver : BroadcastReceiver() {
                     blockIpv6 = sp.getBoolean("blockIpv6", false),
                     autoDetect = sp.getBoolean("autoDetect", true),
                     localDirect = sp.getBoolean("localDirect", true),
+                    directDomains = (sp.getStringSet("routeDirect", emptySet()) ?: emptySet()).toList(),
+                    proxyDomains = (sp.getStringSet("routeProxy", emptySet()) ?: emptySet()).toList(),
+                    sniff = sp.getBoolean("sniff", false),
                 )
             }
         }

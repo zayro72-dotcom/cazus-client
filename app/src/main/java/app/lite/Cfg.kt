@@ -7,6 +7,14 @@ object Cfg {
     private val logLevels = setOf("trace", "debug", "info", "warn", "error", "fatal", "panic")
     private val strategies = setOf("ipv4_only", "prefer_ipv4", "prefer_ipv6", "ipv6_only")
 
+    private fun cleanDomains(source: List<String>): List<String> =
+        source.asSequence()
+            .map { it.trim().lowercase().removePrefix("*.").removePrefix(".") }
+            .filter { it.isNotEmpty() && it.length <= 253 }
+            .distinct()
+            .take(500)
+            .toList()
+
     fun build(
         out: JSONObject,
         ruDirect: Boolean,
@@ -18,12 +26,34 @@ object Cfg {
         blockIpv6: Boolean = false,
         autoDetect: Boolean = true,
         localDirect: Boolean = true,
+        directDomains: List<String> = emptyList(),
+        proxyDomains: List<String> = emptyList(),
+        sniff: Boolean = false,
     ): String {
         out.put("tag", "proxy")
         val rules = JSONArray()
-            .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+        if (sniff) rules.put(JSONObject().put("action", "sniff"))
+        rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
         if (localDirect) {
             rules.put(JSONObject().put("ip_is_private", true).put("action", "route").put("outbound", "direct"))
+        }
+        val cleanDirect = cleanDomains(directDomains)
+        if (cleanDirect.isNotEmpty()) {
+            rules.put(
+                JSONObject()
+                    .put("domain_suffix", JSONArray(cleanDirect))
+                    .put("action", "route")
+                    .put("outbound", "direct"),
+            )
+        }
+        val cleanProxy = cleanDomains(proxyDomains)
+        if (cleanProxy.isNotEmpty()) {
+            rules.put(
+                JSONObject()
+                    .put("domain_suffix", JSONArray(cleanProxy))
+                    .put("action", "route")
+                    .put("outbound", "proxy"),
+            )
         }
         if (ruDirect) {
             rules.put(

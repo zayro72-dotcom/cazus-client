@@ -10,7 +10,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "app.lite"; minSdk = 24; targetSdk = 34
-        versionCode = 18; versionName = "3.6"
+        versionCode = 19; versionName = "3.7"
     }
     signingConfigs {
         if (hasKeystore) {
@@ -52,4 +52,5 @@ dependencies {
     implementation(files("libs/libbox.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
+    implementation("com.google.zxing:core:3.5.3")
 }
