@@ -8,10 +8,10 @@ import org.junit.Test
 // Проверки разбора ключей: самый хрупкий код в приложении.
 class ParserTest {
     private val vlessReality =
-        "vless://a23e7788-eb53-46cf-8db3-ad1851625477@eternal-blast-7wsw4mfb.expresshost.cloud:10443" +
+        "vless://11111111-1111-1111-1111-111111111111@node.example.com:10443" +
             "?type=tcp&encryption=none&security=reality&support-x25519ml768=true" +
-            "&pbk=vIj06QRC4Qh4wMN9vuLwqY7akVEhdoq78_Br1bNuIHE&fp=firefox" +
-            "&sni=ispurity.duckdns.org&sid=b6921b93138e0673&spx=%2F1fcc203514ade41#eternal"
+            "&pbk=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&fp=firefox" +
+            "&sni=example.com&sid=0123456789abcdef&spx=%2F#node"
 
     private val vmessBase64 =
         "eyJ2IjoiMiIsInBzIjoidm1lc3MgdGVzdCIsImFkZCI6InZtZXNzLmV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsImlkIjoi" +
@@ -23,14 +23,14 @@ class ParserTest {
     fun vlessReality() {
         val o = Parser.link(vlessReality)!!
         assertEquals("vless", o.optString("type"))
-        assertEquals("eternal-blast-7wsw4mfb.expresshost.cloud", o.optString("server"))
+        assertEquals("node.example.com", o.optString("server"))
         assertTrue(o.optInt("server_port") == 10443)
         val tls = o.optJSONObject("tls")!!
-        assertEquals("ispurity.duckdns.org", tls.optString("server_name"))
+        assertEquals("example.com", tls.optString("server_name"))
         val reality = tls.optJSONObject("reality")!!
         assertTrue(reality.optBoolean("enabled"))
-        assertEquals("vIj06QRC4Qh4wMN9vuLwqY7akVEhdoq78_Br1bNuIHE", reality.optString("public_key"))
-        assertEquals("b6921b93138e0673", reality.optString("short_id"))
+        assertEquals("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", reality.optString("public_key"))
+        assertEquals("0123456789abcdef", reality.optString("short_id"))
         assertEquals("firefox", tls.optJSONObject("utls")!!.optString("fingerprint"))
         assertNull(o.optJSONObject("transport"))
     }

@@ -40,6 +40,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
+import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
@@ -128,6 +129,14 @@ class MainActivity : Activity() {
     private val sp by lazy { getSharedPreferences("lite", Context.MODE_PRIVATE) }
     private val store by lazy { Store(this) }
     private val profiles: MutableList<JSONObject> get() = Data.profiles
+    private class KeyRowView(
+        val card: LinearLayout,
+        val marker: View,
+        val name: TextView,
+        val actions: LinearLayout,
+        val divider: View,
+    )
+    private val keyRowViews = HashMap<String, KeyRowView>()
     private val pingViews = mutableMapOf<String, TextView>()
     private val keyDots = mutableMapOf<String, View>()
     private val collapsedProfiles = mutableSetOf<String>()
@@ -769,6 +778,7 @@ class MainActivity : Activity() {
         listContainer.removeAllViews()
         pingViews.clear()
         keyDots.clear()
+        keyRowViews.clear()
         lastSelectedDotColor = Int.MIN_VALUE
         val hasProfiles = profiles.isNotEmpty()
         searchRow.visibility = if (hasProfiles) View.VISIBLE else View.GONE
@@ -1036,18 +1046,36 @@ class MainActivity : Activity() {
         dualPing(targets)
     }
 
+    private fun applyRowSelected(row: KeyRowView, selected: Boolean) {
+        row.marker.background = dotBg(true, if (selected) ink else dotOff)
+        row.name.typeface = if (selected) medium else Typeface.DEFAULT
+        if (selected) {
+            row.card.background = roundBg(surface, 12)
+            row.card.setPadding(0, dp(2), 0, dp(2))
+        } else {
+            row.card.background = null
+            row.card.setPadding(0, 0, 0, 0)
+        }
+        row.divider.visibility = if (selected) View.GONE else View.VISIBLE
+    }
+
+    // Обновляет выбранный ключ и раскрытые действия на месте, не перестраивая список
+    // (поэтому прокрутка не прыгает в начало).
+    private fun refreshSelectionInPlace() {
+        for ((id, vr) in keyRowViews) {
+            applyRowSelected(vr, id == selectedId)
+            vr.actions.visibility = if (id == expandedId) View.VISIBLE else View.GONE
+        }
+        lastSelectedDotColor = Int.MIN_VALUE
+        updateStatus()
+    }
+
     private fun addKeyRow(key: JSONObject) {
         val keyId = key.optString("id")
         val selected = keyId == selectedId
+        val expanded = keyId == expandedId
         val failed = key.optString("ping").startsWith("✕")
-        // Выбранный ключ — карточка: строка и раскрытые действия в одном фоне.
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            if (selected) {
-                background = roundBg(surface, 12)
-                setPadding(0, dp(2), 0, dp(2))
-            }
-        }
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1060,7 +1088,7 @@ class MainActivity : Activity() {
                 true
             }
         }
-        val marker = dot(selected, if (selected) ink else dotOff)
+        val marker = dot(true, ink)
         keyDots[keyId] = marker
         val name = TextView(this).apply {
             text = key.optString("name", "Ключ")
@@ -1068,7 +1096,6 @@ class MainActivity : Activity() {
             setTextColor(if (failed) muted else ink)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            typeface = if (selected) medium else Typeface.DEFAULT
         }
         val ping = key.optString("ping")
         val pingView = TextView(this).apply {
@@ -1091,7 +1118,7 @@ class MainActivity : Activity() {
             foreground = ripple()
             setOnClickListener {
                 expandedId = if (expandedId == keyId) "" else keyId
-                renderList(true)
+                refreshSelectionInPlace()
             }
         }
         row.addView(
@@ -1109,83 +1136,88 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
-        if (expandedId == keyId) {
-            val actions = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(26), 0, dp(10), dp(10))
-            }
-            val pingRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-            }
-            pingRow.addView(softButton("Пинг").apply { setOnClickListener { pingSingle(keyId) } })
-            if (dualReady()) {
-                pingRow.addView(
-                    softButton("Двойной пинг").apply { setOnClickListener { dualPingSingle(keyId) } },
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        .apply { marginStart = dp(8) },
-                )
-            }
-            actions.addView(
-                pingRow,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
-            )
-            val refreshRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.START
-                setPadding(0, dp(4), 0, 0)
-            }
-            refreshRow.addView(softButton("Обновить").apply { setOnClickListener { refreshProfileOfKey(keyId) } })
-            refreshRow.addView(
-                softButton("Копировать").apply {
-                    setOnClickListener { copyLink(key) }
-                },
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(26), 0, dp(10), dp(10))
+            visibility = if (expanded) View.VISIBLE else View.GONE
+        }
+        val pingRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        pingRow.addView(softButton("Пинг").apply { setOnClickListener { pingSingle(keyId) } })
+        if (dualReady()) {
+            pingRow.addView(
+                softButton("Двойной пинг").apply { setOnClickListener { dualPingSingle(keyId) } },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { marginStart = dp(8) },
-            )
-            refreshRow.addView(
-                softButton("QR").apply {
-                    setOnClickListener { showKeyQr(key) }
-                },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginStart = dp(8) },
-            )
-            actions.addView(
-                refreshRow,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
-            )
-            val at = key.optLong("pingAt", 0L)
-            if (at > 0L) {
-                val stamp = TextView(this).apply {
-                    text = "Проверено " + SimpleDateFormat("HH:mm dd.MM", Locale.getDefault()).format(Date(at))
-                    textSize = 11f
-                    setTextColor(muted)
-                    setPadding(0, dp(6), 0, 0)
-                }
-                actions.addView(stamp)
-            }
-            card.addView(
-                actions,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
             )
         }
+        actions.addView(
+            pingRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val refreshRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.START
+            setPadding(0, dp(4), 0, 0)
+        }
+        refreshRow.addView(softButton("Обновить").apply { setOnClickListener { refreshProfileOfKey(keyId) } })
+        refreshRow.addView(
+            softButton("Копировать").apply { setOnClickListener { copyLink(key) } },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(8) },
+        )
+        actions.addView(
+            refreshRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val moveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.START
+            setPadding(0, dp(4), 0, 0)
+        }
+        moveRow.addView(softButton("QR").apply { setOnClickListener { showKeyQr(key) } })
+        moveRow.addView(
+            softButton("Перенести...").apply { setOnClickListener { showMoveKeyDialog(key) } },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(8) },
+        )
+        actions.addView(
+            moveRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val at = key.optLong("pingAt", 0L)
+        if (at > 0L) {
+            val stamp = TextView(this).apply {
+                text = "Проверено " + SimpleDateFormat("HH:mm dd.MM", Locale.getDefault()).format(Date(at))
+                textSize = 11f
+                setTextColor(muted)
+                setPadding(0, dp(6), 0, 0)
+            }
+            actions.addView(stamp)
+        }
+        card.addView(
+            actions,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
 
         listContainer.addView(
             card,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(1) },
         )
-        // У выбранного ключа разделитель не нужен: он и так отделён фоном.
-        if (!selected) {
-            val divider = View(this).apply { setBackgroundColor(line) }
-            listContainer.addView(
-                divider,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                    marginStart = dp(30)
-                    marginEnd = dp(8)
-                },
-            )
-        }
+        val divider = View(this).apply { setBackgroundColor(line) }
+        listContainer.addView(
+            divider,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                marginStart = dp(30)
+                marginEnd = dp(8)
+            },
+        )
+        val vr = KeyRowView(card, marker, name, actions, divider)
+        keyRowViews[keyId] = vr
+        applyRowSelected(vr, selected)
     }
 
     private fun softButton(text: String): TextView = TextView(this).apply {
@@ -1490,7 +1522,7 @@ class MainActivity : Activity() {
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Настройки")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Закрыть", null)
             .create()
         dialog.show()
@@ -1541,7 +1573,7 @@ class MainActivity : Activity() {
             conn.readTimeout = timeout
             conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "Cazus/3.8")
+            conn.setRequestProperty("User-Agent", "Cazus/3.9")
             conn.setRequestProperty("Connection", "close")
             conn.connect()
             val code = conn.responseCode
@@ -2213,6 +2245,268 @@ class MainActivity : Activity() {
         return runCatching { MultiFormatReader().decode(binary).text }.getOrNull()
     }
 
+    private fun showProfileNamePrompt(onName: (String) -> Unit) {
+        val input = EditText(this).apply {
+            hint = "Название профиля"
+            textSize = 15f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setSingleLine()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
+        }
+        val wrap = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(
+                input,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            )
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Новый профиль")
+            .setView(wrap)
+            .setPositiveButton("Создать", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isEmpty()) {
+                toast("Введите название")
+            } else {
+                dialog.dismiss()
+                onName(name)
+            }
+        }
+    }
+
+    private fun moveCheckedKeys(ids: Set<String>, destId: String) {
+        val dest = profiles.firstOrNull { it.optString("id") == destId } ?: return
+        val destKeys = dest.optJSONArray("keys") ?: JSONArray().also { dest.put("keys", it) }
+        val destLinks = HashSet<String>()
+        for (i in 0 until destKeys.length()) destLinks.add(destKeys.getJSONObject(i).optString("link"))
+        var moved = 0
+        var skipped = 0
+        val movedIds = HashSet<String>()
+        for (profile in profiles) {
+            if (profile == dest) continue
+            val keys = profile.optJSONArray("keys") ?: continue
+            val fresh = JSONArray()
+            for (i in 0 until keys.length()) {
+                val k = keys.getJSONObject(i)
+                val id = k.optString("id")
+                if (id in ids) {
+                    if (destLinks.add(k.optString("link"))) {
+                        destKeys.put(k)
+                        moved++
+                    } else {
+                        skipped++
+                    }
+                    movedIds.add(id)
+                } else {
+                    fresh.put(k)
+                }
+            }
+            profile.put("keys", fresh)
+        }
+        val empties = profiles.filter { p ->
+            p != dest && (p.optJSONArray("keys")?.length() ?: 0) == 0 &&
+                p.optString("source").isEmpty() && p.optString("name").startsWith("Профиль")
+        }
+        profiles.removeAll(empties)
+        invalidateIndex()
+        lowerCache.clear()
+        if (expandedId in movedIds) expandedId = ""
+        ensureSelection()
+        save()
+        renderList(true)
+        updateStatus()
+        val tail = if (skipped > 0) " · уже есть: $skipped" else ""
+        toast("Перенесено: $moved$tail")
+    }
+
+    private fun showMoveKeyDialog(key: JSONObject) {
+        if (pinging) {
+            toast("Идёт проверка…")
+            return
+        }
+        if (!Data.loaded) {
+            toast("Загрузка…")
+            return
+        }
+        val keyId = key.optString("id")
+        val sourceProfile = findProfileOfKey(keyId)
+        var destId = ""
+        var expandedPid = sourceProfile?.optString("id") ?: ""
+        val checked = mutableSetOf(keyId)
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val addBtn = softButton("+ Добавить профиль")
+        box.addView(addBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(
+            TextView(this).apply {
+                text = "Выберите профиль, куда перенести. Раскройте ▾, чтобы отметить несколько ключей."
+                textSize = 12f
+                setTextColor(muted)
+                setPadding(0, dp(8), 0, dp(4))
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        var revealGen = 0
+        var revealTask: Runnable? = null
+        var renderRows: () -> Unit = {}
+
+        fun revealKeys(pid: String, container: LinearLayout) {
+            revealTask?.let { uiHandler.removeCallbacks(it) }
+            revealGen++
+            val gen = revealGen
+            container.removeAllViews()
+            val profile = profiles.firstOrNull { it.optString("id") == pid } ?: return
+            val keys = profile.optJSONArray("keys") ?: return
+            val total = keys.length()
+            var index = 0
+            val step = object : Runnable {
+                override fun run() {
+                    if (gen != revealGen) return
+                    val end = minOf(index + 10, total)
+                    while (index < end) {
+                        val k = keys.getJSONObject(index)
+                        index++
+                        val id = k.optString("id")
+                        val pingText = k.optString("ping")
+                        val cb = CheckBox(this@MainActivity).apply {
+                            text = k.optString("name", "Ключ") + if (pingText.isNotEmpty()) "  ·  $pingText" else ""
+                            textSize = 14f
+                            setTextColor(ink)
+                            buttonTintList = ColorStateList.valueOf(ink)
+                            isChecked = id in checked
+                            setPadding(0, dp(4), 0, 0)
+                            setOnCheckedChangeListener { _, isChecked ->
+                                if (isChecked) checked.add(id) else checked.remove(id)
+                            }
+                        }
+                        container.addView(
+                            cb,
+                            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+                        )
+                    }
+                    if (index < total) uiHandler.postDelayed(this, 10)
+                }
+            }
+            revealTask = step
+            uiHandler.post(step)
+        }
+
+        renderRows = {
+            revealTask?.let { uiHandler.removeCallbacks(it) }
+            revealGen++
+            list.removeAllViews()
+            for (profile in profiles) {
+                val pid = profile.optString("id")
+                val rowBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, dp(4))
+                }
+                val rb = RadioButton(this).apply {
+                    buttonTintList = ColorStateList.valueOf(ink)
+                    isChecked = pid == destId
+                    setOnClickListener {
+                        destId = pid
+                        renderRows()
+                    }
+                }
+                row.addView(rb, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                val title = TextView(this).apply {
+                    val count = profile.optJSONArray("keys")?.length() ?: 0
+                    text = "${profile.optString("name", "Профиль")} · $count"
+                    textSize = 15f
+                    typeface = medium
+                    setTextColor(ink)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setOnClickListener {
+                        destId = pid
+                        renderRows()
+                    }
+                }
+                row.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                val expand = TextView(this).apply {
+                    text = if (expandedPid == pid) "▾" else "▸"
+                    textSize = 18f
+                    setTextColor(ink)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                    foreground = ripple()
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        expandedPid = if (expandedPid == pid) "" else pid
+                        renderRows()
+                    }
+                }
+                row.addView(expand, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                rowBox.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                if (expandedPid == pid) {
+                    val keysBox = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(36), 0, 0, dp(6))
+                    }
+                    rowBox.addView(keysBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    revealKeys(pid, keysBox)
+                }
+                list.addView(rowBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            }
+        }
+
+        addBtn.setOnClickListener {
+            showProfileNamePrompt { name ->
+                if (profiles.any { it.optString("name").equals(name, ignoreCase = true) }) {
+                    toast("Профиль с таким названием уже есть")
+                } else {
+                    val created = newProfile(name, "", emptyList())
+                    profiles.add(created)
+                    destId = created.optString("id")
+                    invalidateIndex()
+                    save()
+                    renderRows()
+                    toast("Профиль добавлен")
+                }
+            }
+        }
+
+        val scroll = ScrollView(this).apply { addView(box) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Перенести в другой профиль?")
+            .setView(scroll)
+            .setPositiveButton("Перенести", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.setOnDismissListener { revealTask?.let { uiHandler.removeCallbacks(it) } }
+        renderRows()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            if (destId.isEmpty()) {
+                toast("Выберите профиль")
+            } else if (checked.isEmpty()) {
+                toast("Отметьте ключи для переноса")
+            } else {
+                revealTask?.let { uiHandler.removeCallbacks(it) }
+                dialog.dismiss()
+                moveCheckedKeys(checked, destId)
+            }
+        }
+    }
+
     private fun showKeyQr(key: JSONObject) {
         val link = key.optString("link")
         if (link.isEmpty()) {
@@ -2377,17 +2671,7 @@ class MainActivity : Activity() {
                     val result = runCatching { Parser.links(Parser.fetch(content)) }
                     runOnUiThread {
                         result.onSuccess { links ->
-                            if (links.isEmpty()) {
-                                toast("В профиле нет подходящих ключей")
-                            } else {
-                                val profile = newProfile(name, content, links)
-                                profiles.add(0, profile)
-                                collapsedProfiles.remove(profile.optString("id"))
-                                ensureSelection()
-                                save()
-                                renderList()
-                                toast("Добавлен профиль: ${links.size} ключ(ей)")
-                            }
+                            handleFetchedProfile(name, content, links)
                         }.onFailure { toast("Ошибка загрузки: ${it.message ?: "сеть"}") }
                     }
                 }.start()
@@ -2396,14 +2680,30 @@ class MainActivity : Activity() {
                 if (content.isNotEmpty() && links.isEmpty()) {
                     toast("Не удалось распознать ключи")
                 } else {
-                    val profile = newProfile(name, "", links)
-                    profiles.add(0, profile)
-                    collapsedProfiles.remove(profile.optString("id"))
-                    ensureSelection()
-                    save()
-                    renderList()
-                    dialog.dismiss()
-                    toast(if (links.isEmpty()) "Профиль создан" else "Добавлен профиль: ${links.size} ключ(ей)")
+                    val existingAll = allLinks()
+                    val fresh = mutableListOf<String>()
+                    var skipped = 0
+                    for (link in links) {
+                        if (link in existingAll || link in fresh) skipped++ else fresh.add(link)
+                    }
+                    if (links.isNotEmpty() && fresh.isEmpty()) {
+                        toast("Уже есть")
+                    } else {
+                        val profile = newProfile(name, "", fresh)
+                        profiles.add(0, profile)
+                        collapsedProfiles.remove(profile.optString("id"))
+                        ensureSelection()
+                        save()
+                        renderList()
+                        dialog.dismiss()
+                        toast(
+                            when {
+                                fresh.isEmpty() -> "Профиль создан"
+                                skipped > 0 -> "Добавлено: ${fresh.size} · Уже есть: $skipped"
+                                else -> "Добавлен профиль: ${fresh.size} ключ(ей)"
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -2479,6 +2779,43 @@ class MainActivity : Activity() {
         styleDialog(dialog)
     }
 
+    private fun allLinks(): Set<String> {
+        val set = HashSet<String>()
+        for (profile in profiles) {
+            val keys = profile.optJSONArray("keys") ?: continue
+            for (i in 0 until keys.length()) set.add(keys.getJSONObject(i).optString("link"))
+        }
+        return set
+    }
+
+    // Профиль по ссылке: если такой уже есть — предлагаем заменить.
+    private fun handleFetchedProfile(name: String, source: String, links: List<String>) {
+        if (links.isEmpty()) {
+            toast("В профиле нет подходящих ключей")
+            return
+        }
+        val existing = profiles.firstOrNull { it.optString("source") == source }
+        if (existing != null) {
+            confirm("Этот профиль уже добавлен. Заменить?", "Заменить") {
+                applyRefresh(existing, links)
+                collapsedProfiles.remove(existing.optString("id"))
+                ensureSelection()
+                save()
+                renderList()
+                toast("Профиль заменён: ${existing.optJSONArray("keys")?.length() ?: 0} ключ(ей)")
+            }
+            return
+        }
+        val profile = newProfile(name, source, links)
+        profiles.add(profile)
+        collapsedProfiles.remove(profile.optString("id"))
+        ensureSelection()
+        save()
+        renderList()
+        val count = profile.optJSONArray("keys")?.length() ?: 0
+        toast("Добавлен профиль: $count ключ(ей)")
+    }
+
     private fun addInput(text: String) {
         if (text.startsWith("http://") || text.startsWith("https://")) {
             toast("Загрузка профиля…")
@@ -2486,17 +2823,7 @@ class MainActivity : Activity() {
                 val result = runCatching { Parser.links(Parser.fetch(text)) }
                 runOnUiThread {
                     result.onSuccess { links ->
-                        if (links.isEmpty()) {
-                            toast("В профиле нет подходящих ключей")
-                        } else {
-                            val profile = newProfile(nextProfileName(), text, links)
-                            profiles.add(profile)
-                            collapsedProfiles.remove(profile.optString("id"))
-                            ensureSelection()
-                            save()
-                            renderList()
-                            toast("Добавлен профиль: ${links.size} ключ(ей)")
-                        }
+                        handleFetchedProfile(nextProfileName(), text, links)
                     }.onFailure {
                         toast("Ошибка загрузки: ${it.message ?: "сеть"}")
                     }
@@ -2508,27 +2835,37 @@ class MainActivity : Activity() {
                 toast("Не удалось распознать ключ")
                 return
             }
+            val existingAll = allLinks()
+            val fresh = mutableListOf<String>()
+            var skipped = 0
+            for (link in links) {
+                if (link in existingAll || link in fresh) skipped++ else fresh.add(link)
+            }
+            if (fresh.isEmpty()) {
+                toast("Уже есть")
+                return
+            }
             if (links.size == 1) {
                 val profile = findOrCreateProfile1()
-                if (addLinks(profile, links) == 0) {
-                    toast("Ключ уже добавлен")
-                    return
-                }
+                addLinks(profile, fresh)
                 collapsedProfiles.remove(profile.optString("id"))
                 ensureSelection()
                 save()
                 renderList()
                 toast("Ключ добавлен")
             } else {
-                // Вставленный текст не храним в профиле: все ссылки уже лежат в ключах,
-                // иначе файл и память пухнут вдвое.
-                val profile = newProfile(nextProfileName(), "", links)
+                // Вставленный текст не храним в профиле: все ссылки уже лежат в ключах.
+                val profile = newProfile(nextProfileName(), "", fresh)
                 profiles.add(profile)
                 collapsedProfiles.remove(profile.optString("id"))
                 ensureSelection()
                 save()
                 renderList()
-                toast("Добавлен профиль: ${links.size} ключ(ей)")
+                if (skipped > 0) {
+                    toast("Добавлено: ${fresh.size} · Уже есть: $skipped")
+                } else {
+                    toast("Добавлен профиль: ${fresh.size} ключ(ей)")
+                }
             }
         }
     }
@@ -3195,7 +3532,7 @@ class MainActivity : Activity() {
         selectedId = id
         expandedId = ""
         save()
-        renderList(true)
+        refreshSelectionInPlace()
         if (Main.state == "on" || Main.state == "connecting") {
             val key = findKey(id) ?: return
             val cfg = buildCfg(key) ?: return
