@@ -1,8 +1,8 @@
 package app.lite
 
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -10,11 +10,25 @@ import java.net.URLDecoder
 
 object Parser {
     private val supported = setOf("vless", "vmess", "trojan", "ss", "hy2", "hysteria2", "tuic")
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
+    // Свой base64: не зависит от Android, поэтому парсер можно покрыть обычными тестами.
     fun b64(s: String): String {
-        var t = s.trim().replace(Regex("\\s+"), "").replace('-', '+').replace('_', '/')
-        while (t.length % 4 != 0) t += "="
-        return String(Base64.decode(t, Base64.DEFAULT))
+        val t = s.trim().replace(Regex("\\s+"), "").replace('-', '+').replace('_', '/')
+        val out = ByteArrayOutputStream()
+        var buffer = 0
+        var bits = 0
+        for (c in t) {
+            val v = ALPHABET.indexOf(c)
+            if (v < 0) continue
+            buffer = (buffer shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.write((buffer shr bits) and 0xFF)
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     fun fetch(urlText: String): String {
@@ -22,7 +36,7 @@ object Parser {
         c.connectTimeout = 15000
         c.readTimeout = 15000
         c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", "Lite/2.4")
+        c.setRequestProperty("User-Agent", "Lite/2.7")
         try {
             val code = c.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")

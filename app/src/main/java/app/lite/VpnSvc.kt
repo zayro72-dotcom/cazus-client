@@ -2,6 +2,7 @@ package app.lite
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -18,6 +19,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
 import io.nekohasekai.libbox.BridgeOptions
@@ -67,6 +69,9 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     private var netThread: HandlerThread? = null
     private var listener: InterfaceUpdateListener? = null
     private var lastInterfaceKey: String? = null
+    private var lastIfName: String? = null
+    @Volatile private var currentCfg: String? = null
+    private var lastReloadAt = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
@@ -80,6 +85,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         }
         startForegroundCompat(buildNotification("VPN запускается…"))
         if (starting || server != null) return START_NOT_STICKY
+        currentCfg = cfg
         starting = true
         stopping = false
         Main.state = "connecting"
@@ -131,6 +137,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun buildNotification(text: String): Notification {
         ensureChannel()
         val b: Notification.Builder
@@ -140,8 +147,25 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
             @Suppress("DEPRECATION")
             b = Notification.Builder(this)
         }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            flags,
+        )
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, VpnSvc::class.java).setAction("stop"),
+            flags,
+        )
         return b.setContentTitle("Lite").setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download).setOngoing(true).build()
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отключить", stop)
+            .build()
     }
 
     private fun startForegroundCompat(n: Notification) {
@@ -193,6 +217,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
     override fun onDestroy() {
         stopping = true
         closeBox()
+        currentCfg = null
         if (Main.state == "on" || Main.state == "connecting") Main.state = "off"
         super.onDestroy()
     }
@@ -230,6 +255,9 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun openTun(options: TunOptions): Int {
         val b = Builder().setSession("Lite").setMtu(options.getMTU())
+        // «Только выбранные приложения»: пустой список = весь трафик в VPN.
+        val allowed = getSharedPreferences("lite", MODE_PRIVATE).getStringSet("apps", emptySet()) ?: emptySet()
+        for (pkg in allowed) runCatching { b.addAllowedApplication(pkg) }
         val a4 = options.getInet4Address()
         while (a4.hasNext()) {
             val p = a4.next()
@@ -271,6 +299,8 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
             val pfd = b.establish() ?: error("VPN permission denied")
             tun = pfd
             Main.tunOpen = true
+            val physical = defaultNetwork
+            runCatching { if (physical != null) setUnderlyingNetworks(arrayOf(physical)) else setUnderlyingNetworks(null) }
             return pfd.fd
         }
     }
@@ -346,6 +376,7 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         listener = null
         defaultNetwork = null
         lastInterfaceKey = null
+        lastIfName = null
     }
 
     private fun updateDefaultInterface() {
@@ -354,6 +385,8 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         val chosen = pickPhysicalNetwork(cm)
         if (chosen == null) {
             defaultNetwork = null
+            lastIfName = null
+            runCatching { setUnderlyingNetworks(null) }
             val key = ""
             if (lastInterfaceKey != key) {
                 lastInterfaceKey = key
@@ -376,12 +409,30 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         }
         if (idx < 0) return
         defaultNetwork = chosen
+        runCatching { setUnderlyingNetworks(arrayOf(chosen)) }
         val expensive = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val key = "$name/$idx/$expensive"
         if (lastInterfaceKey != key) {
             lastInterfaceKey = key
+            val previous = lastIfName
+            lastIfName = name
             runCatching { l.updateDefaultInterface(name, idx, expensive, false) }
+            if (previous != null && previous != name) reloadOnNetworkChange()
         }
+    }
+
+    // При переключении Wi-Fi ↔ мобильная сеть перезапускаем ядро, иначе туннель «залипает».
+    private fun reloadOnNetworkChange() {
+        val cfg = currentCfg ?: return
+        if (Main.state != "on") return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastReloadAt < 5000L) return
+        lastReloadAt = now
+        Thread {
+            runCatching {
+                server?.startOrReloadService(cfg, OverrideOptions().apply { setAutoRedirect(false) })
+            }
+        }.start()
     }
 
     private fun pickPhysicalNetwork(cm: ConnectivityManager): Network? {

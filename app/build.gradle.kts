@@ -1,10 +1,27 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+
+// Постоянный ключ подписи: если в окружении есть keystore — подписываем им,
+// иначе (локальная сборка без секретов) остаётся debug-ключ.
+val keystorePath = System.getenv("LITE_KEYSTORE").orEmpty()
+val hasKeystore = keystorePath.isNotEmpty() && file(keystorePath).exists()
+
 android {
     namespace = "app.lite"
     compileSdk = 34
     defaultConfig {
         applicationId = "app.lite"; minSdk = 24; targetSdk = 34
-        versionCode = 8; versionName = "2.6"
+        versionCode = 9; versionName = "2.7"
+    }
+    signingConfigs {
+        if (hasKeystore) {
+            create("lite") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("LITE_KEYSTORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("LITE_KEY_ALIAS").orEmpty().ifEmpty { "lite" }
+                keyPassword = System.getenv("LITE_KEY_PASSWORD").orEmpty()
+                    .ifEmpty { System.getenv("LITE_KEYSTORE_PASSWORD").orEmpty() }
+            }
+        }
     }
     // Отдельный APK под каждую архитектуру: на телефон качается только нужная.
     splits {
@@ -22,9 +39,13 @@ android {
     buildTypes { release {
         isMinifyEnabled = true; isShrinkResources = false
         proguardFiles("proguard-rules.pro")
-        signingConfig = signingConfigs.getByName("debug")
+        signingConfig = if (hasKeystore) signingConfigs.getByName("lite") else signingConfigs.getByName("debug")
     } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
-dependencies { implementation(files("libs/libbox.aar")) }
+dependencies {
+    implementation(files("libs/libbox.aar"))
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
+}

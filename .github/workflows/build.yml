@@ -76,8 +76,28 @@ jobs:
           unzip -l app/libs/libbox.aar
           echo "--- jniLibs ---"
           ls -l app/src/main/jniLibs/*/libbox.so
+      - name: Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.LITE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > lite.jks
+            echo "LITE_KEYSTORE=$PWD/lite.jks" >> "$GITHUB_ENV"
+            echo "Подпись: постоянный keystore"
+          else
+            echo "Подпись: debug-ключ (секрет LITE_KEYSTORE_B64 не задан)"
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
-      - run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: Assemble release
+        env:
+          LITE_KEYSTORE_PASSWORD: ${{ secrets.LITE_KEYSTORE_PASSWORD }}
+          LITE_KEY_ALIAS: ${{ secrets.LITE_KEY_ALIAS }}
+          LITE_KEY_PASSWORD: ${{ secrets.LITE_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Show APKs
+        run: ls -l app/build/outputs/apk/release/
       - uses: actions/upload-artifact@v4
         with: {name: apk, path: app/build/outputs/apk/release/*.apk}

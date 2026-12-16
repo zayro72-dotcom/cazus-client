@@ -2,7 +2,7 @@ package app.lite
 import org.json.*
 
 object Cfg {
-    fun build(out: JSONObject, ruDirect: Boolean, dnsMode: Int = 0): String {
+    fun build(out: JSONObject, ruDirect: Boolean, dnsMode: Int = 0, mtu: Int = 1400, stack: String = "gvisor"): String {
         out.put("tag", "proxy")
         val rules = JSONArray()
             .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
@@ -27,8 +27,8 @@ object Cfg {
             .put("type", "tun")
             .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
             .put("auto_route", true)
-            .put("stack", "gvisor")
-            .put("mtu", 1400)
+            .put("stack", if (stack == "system") "system" else "gvisor")
+            .put("mtu", mtu.coerceIn(576, 9000))
         val route = JSONObject()
             .put("rules", rules)
             .put("final", "proxy")
