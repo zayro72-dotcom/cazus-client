@@ -165,7 +165,7 @@ class MainActivity : Activity() {
             val row = rows[position]
             val profile = row.first
             val key = row.second
-            if (profile != null) {
+            return if (profile != null) {
                 val pid = profile.optString("id")
                 val view = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
