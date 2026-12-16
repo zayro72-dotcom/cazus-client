@@ -149,6 +149,8 @@ class MainActivity : Activity() {
     private var pingThreads = 8
     private var pingOnStart = false
     private var allowedApps: Set<String> = emptySet()
+    private var dualInternet = ""
+    private var dualWhite = ""
     private var lastButtonState: String? = null
     private var pendingAction: (() -> Unit)? = null
 
@@ -458,6 +460,8 @@ class MainActivity : Activity() {
         pingThreads = sp.getInt("pingThreads", 8).coerceIn(1, 32)
         pingOnStart = sp.getBoolean("pingOnStart", false)
         allowedApps = sp.getStringSet("apps", emptySet())?.toSet() ?: emptySet()
+        dualInternet = sp.getString("dualInternet", "") ?: ""
+        dualWhite = sp.getString("dualWhite", "") ?: ""
         val collapsed = sp.getStringSet("collapsed", emptySet()) ?: emptySet()
         collapsedProfiles.clear()
         collapsedProfiles.addAll(collapsed)
@@ -865,6 +869,13 @@ class MainActivity : Activity() {
                 gravity = Gravity.END
             }
             pingRow.addView(softButton("Пинг").apply { setOnClickListener { pingSingle(keyId) } })
+            if (dualReady()) {
+                pingRow.addView(
+                    softButton("Двойной пинг").apply { setOnClickListener { dualPingSingle(keyId) } },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                        .apply { marginStart = dp(8) },
+                )
+            }
             actions.addView(
                 pingRow,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
@@ -1021,17 +1032,18 @@ class MainActivity : Activity() {
     private fun showOverflow(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Пинг всех ключей")
-        popup.menu.add(0, 2, 1, "Обновить все профили")
-        val sort = popup.menu.addSubMenu(0, 100, 2, "Сортировка")
+        if (dualReady()) popup.menu.add(0, 9, 1, "Двойной пинг всех ключей")
+        popup.menu.add(0, 2, 2, "Обновить все профили")
+        val sort = popup.menu.addSubMenu(0, 100, 3, "Сортировка")
         sort.add(0, 101, 0, "По умолчанию")
         sort.add(0, 102, 1, "По пингу")
         sort.add(0, 103, 2, "По имени")
-        popup.menu.add(0, 3, 3, "Удалить ключи с ✕")
-        popup.menu.add(0, 4, 4, "Удалить ключ")
-        popup.menu.add(0, 5, 5, "Удалить профиль")
-        popup.menu.add(0, 6, 6, "Экспорт профилей")
-        popup.menu.add(0, 7, 7, "Импорт профилей")
-        popup.menu.add(0, 8, 8, "Настройки")
+        popup.menu.add(0, 3, 4, "Удалить ключи с ✕")
+        popup.menu.add(0, 4, 5, "Удалить ключ")
+        popup.menu.add(0, 5, 6, "Удалить профиль")
+        popup.menu.add(0, 6, 7, "Экспорт профилей")
+        popup.menu.add(0, 7, 8, "Импорт профилей")
+        popup.menu.add(0, 8, 9, "Настройки")
         popup.setOnMenuItemClickListener { item ->
             if (!Data.loaded) {
                 toast("Загрузка…")
@@ -1039,6 +1051,7 @@ class MainActivity : Activity() {
             }
             when (item.itemId) {
                 1 -> pingAll()
+                9 -> dualPingAll()
                 2 -> refreshAllProfiles()
                 3 -> confirmDeleteFailed()
                 4 -> confirmDeleteKey()
@@ -1114,6 +1127,64 @@ class MainActivity : Activity() {
             "Приложения через VPN",
             if (allowedApps.isEmpty()) "Сейчас: все приложения" else "Сейчас: ${allowedApps.size} прил.",
         ) { showAppPicker() }
+
+        // Пинговать сразу 2 сайта + точная настройка.
+        val dualItem = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(12), dp(12))
+            background = roundBg(soft, 12)
+        }
+        val dualTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dualTexts.addView(
+            TextView(this).apply {
+                text = "Пинговать сразу 2 сайта"
+                textSize = 15f
+                typeface = medium
+                setTextColor(ink)
+            },
+        )
+        val dualSub = if (dualReady()) {
+            "Обычно используется для проверки «Обхода Белых Списков»\nЗадано: ${targetLabel(dualInternet)} · ${targetLabel(dualWhite)}"
+        } else {
+            "Обычно используется для проверки «Обхода Белых Списков»"
+        }
+        dualTexts.addView(
+            TextView(this).apply {
+                text = dualSub
+                textSize = 12f
+                setTextColor(muted)
+                setPadding(0, dp(2), 0, 0)
+            },
+        )
+        dualItem.addView(
+            dualTexts,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val tune = TextView(this).apply {
+            text = "Точная настройка"
+            textSize = 12f
+            typeface = medium
+            setTextColor(ink)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundBg(surface, 12)
+            foreground = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showDualSettings() }
+        }
+        dualItem.addView(
+            tune,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(8) },
+        )
+        dualItem.setOnClickListener { showDualSettings() }
+        box.addView(
+            dualItem,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) },
+        )
         row("Тема", themeLabel(themeMode)) { chooseTheme() }
         row("Продвинутые настройки", "MTU, DNS, стек, логи, пинг, автозапуск") { showAdvancedSettings() }
         row("Сбросить пинг", "Очистить результаты у всех ключей") {
@@ -1153,6 +1224,100 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         styleDialog(dialog)
+    }
+
+    // Разбирает ссылку вида https://site.ru/path или site.ru в хост и порт.
+    private fun parseTarget(raw: String): Pair<String, Int>? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        val withScheme = if (text.contains("://")) text else "https://$text"
+        val uri = runCatching { Uri.parse(withScheme) }.getOrNull() ?: return null
+        val host = uri.host?.trim().orEmpty()
+        if (host.isEmpty()) return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val port = when {
+            uri.port > 0 -> uri.port
+            scheme == "http" -> 80
+            else -> 443
+        }
+        return host to port
+    }
+
+    private fun dualReady(): Boolean = parseTarget(dualInternet) != null && parseTarget(dualWhite) != null
+
+    private fun targetLabel(raw: String): String {
+        val t = parseTarget(raw) ?: return raw
+        return if (t.second == 443) t.first else "${t.first}:${t.second}"
+    }
+
+    private fun showDualSettings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        fun urlInput(value: String, hintText: String) = EditText(this).apply {
+            setText(value)
+            hint = hintText
+            textSize = 15f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
+        }
+        box.addView(
+            TextView(this).apply {
+                text = "В первую строку вставьте ссылку на сайт для проверки выхода в интернет.\n" +
+                    "Во вторую строку вставьте ссылку на сайт, который включен в Белые Списки."
+                textSize = 13f
+                setTextColor(muted)
+                setPadding(0, 0, 0, dp(10))
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        val internet = urlInput(dualInternet, "Сайт для проверки выхода в интернет")
+        val white = urlInput(dualWhite, "Сайт из Белых Списков")
+        box.addView(
+            internet,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        box.addView(
+            white,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) },
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Точная настройка")
+            .setView(box)
+            .setPositiveButton("Сохранить", null)
+            .setNeutralButton("Очистить", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val a = internet.text.toString().trim()
+            val b = white.text.toString().trim()
+            when {
+                a.isEmpty() || b.isEmpty() -> toast("Заполните обе строки")
+                parseTarget(a) == null || parseTarget(b) == null -> toast("Не удалось разобрать ссылку")
+                else -> {
+                    dualInternet = a
+                    dualWhite = b
+                    sp.edit().putString("dualInternet", a).putString("dualWhite", b).apply()
+                    dialog.dismiss()
+                    toast("Двойной пинг включён")
+                }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            dualInternet = ""
+            dualWhite = ""
+            sp.edit().remove("dualInternet").remove("dualWhite").apply()
+            dialog.dismiss()
+            toast("Двойной пинг выключен")
+        }
     }
 
     private fun showAdvancedSettings() {
@@ -2323,12 +2488,9 @@ class MainActivity : Activity() {
         return address
     }
 
-    // Пинг — обычное TCP-соединение с сервером ключа: не требует запуска ядра,
+    // Пинг — обычное TCP-соединение с хостом: не требует запуска ядра,
     // поэтому не выключает VPN и не зависит от Clash API.
-    private fun tcpPing(link: String, timeout: Int): String {
-        val parsed = runCatching { Parser.link(link) }.getOrNull() ?: return "✕"
-        val host = parsed.optString("server")
-        val port = parsed.optInt("server_port", 0)
+    private fun tcpPingHost(host: String, port: Int, timeout: Int): String {
         if (host.isEmpty() || port <= 0) return "✕"
         val address = resolveHost(host) ?: return "✕"
         val start = SystemClock.elapsedRealtime()
@@ -2342,6 +2504,183 @@ class MainActivity : Activity() {
         } catch (e: Throwable) {
             "✕"
         }
+    }
+
+    private fun tcpPing(link: String, timeout: Int): String {
+        val parsed = runCatching { Parser.link(link) }.getOrNull() ?: return "✕"
+        val host = parsed.optString("server")
+        val port = parsed.optInt("server_port", 0)
+        return tcpPingHost(host, port, timeout)
+    }
+
+    // ---- двойной пинг (проверка обхода белых списков) ----
+
+    private data class DualItem(val target: PingTarget, val cfg: String?)
+
+    private fun dualPingSingle(keyId: String) {
+        val key = findKey(keyId) ?: return
+        val target = PingTarget(key.optString("id"), key.optString("name", "Ключ"), key.optString("link"))
+        dualPing(listOf(target))
+    }
+
+    private fun dualPingAll() {
+        val targets = mutableListOf<PingTarget>()
+        for (profile in profiles) {
+            val keys = profile.optJSONArray("keys") ?: continue
+            for (i in 0 until keys.length()) {
+                val key = keys.getJSONObject(i)
+                targets.add(PingTarget(key.optString("id"), key.optString("name", "Ключ"), key.optString("link")))
+            }
+        }
+        if (targets.isEmpty()) {
+            toast("Нет ключей")
+            return
+        }
+        dualPing(targets)
+    }
+
+    private fun dualPing(targets: List<PingTarget>) {
+        if (pinging) {
+            toast("Идёт проверка…")
+            return
+        }
+        if (!Data.loaded) {
+            toast("Загрузка…")
+            return
+        }
+        if (!dualReady()) {
+            toast("Сначала задайте 2 сайта в настройках")
+            return
+        }
+        if (targets.isEmpty()) {
+            toast("Нет ключей")
+            return
+        }
+        if (Main.state == "on" || Main.state == "connecting") {
+            confirm("Для двойного пинга нужно выключить VPN. Выключить?", "Выключить") {
+                prepareDual(targets)
+            }
+        } else {
+            prepareDual(targets)
+        }
+    }
+
+    private fun prepareDual(targets: List<PingTarget>) {
+        val internet = parseTarget(dualInternet)
+        val white = parseTarget(dualWhite)
+        if (internet == null || white == null) {
+            toast("Проверьте ссылки в точной настройке")
+            return
+        }
+        // Конфигурации собираем на главном потоке: buildCfg умеет показывать toast.
+        val items = targets.map { t ->
+            DualItem(t, findKey(t.id)?.let { buildCfg(it) })
+        }
+        withVpnPermission { runDualPing(items, internet, white) }
+    }
+
+    private fun waitVpnState(timeoutMs: Long): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < end) {
+            val st = Main.state
+            if (st == "on") return true
+            if (st.startsWith("Ошибка")) return false
+            runCatching { Thread.sleep(100) }
+        }
+        return Main.state == "on"
+    }
+
+    private fun runDualPing(items: List<DualItem>, internet: Pair<String, Int>, white: Pair<String, Int>) {
+        pinging = true
+        pingStatus = "Двойной пинг: проверка без VPN…"
+        updateStatus()
+        val timeout = pingTimeout
+        Thread {
+            var report: String? = null
+            try {
+                // 1. VPN должен быть выключен — проверяем, есть ли интернет напрямую.
+                stopVpnBlocking()
+                dnsCache.clear()
+                val directInternet = tcpPingHost(internet.first, internet.second, timeout)
+                pingStatus = "Двойной пинг: сайт из белых списков…"
+                runOnUiThread { updateStatus() }
+                val directWhite = tcpPingHost(white.first, white.second, timeout)
+                if (directInternet != "✕") {
+                    // Интернет есть без VPN → белые списки сейчас не действуют.
+                    report = "Белый Списки сейчас не включены. В данный момент связь ими не глушат."
+                } else if (directWhite == "✕") {
+                    report = "Нет связи: не отвечают ни сайт проверки интернета, ни сайт из Белых Списков.\n\n" +
+                        "Интернет напрямую: ✕\nСайт из Белых Списков: ✕"
+                } else {
+                    // 2. Белые списки включены: гоняем интернет-сайт через VPN по каждому ключу.
+                    val lines = mutableListOf<String>()
+                    var working = 0
+                    var index = 0
+                    for (item in items) {
+                        index++
+                        pingStatus = "Двойной пинг: $index из ${items.size}…"
+                        runOnUiThread { updateStatus() }
+                        var value = "✕"
+                        val cfg = item.cfg
+                        if (cfg != null) {
+                            runOnUiThread { runCatching { startVpn(cfg) } }
+                            if (waitVpnState(20000)) {
+                                runCatching { Thread.sleep(350) }
+                                dnsCache.clear()
+                                value = tcpPingHost(internet.first, internet.second, timeout)
+                            }
+                            stopVpnBlocking()
+                        }
+                        if (value != "✕") working++
+                        lines.add("• ${item.target.name} — $value")
+                        val id = item.target.id
+                        val now = System.currentTimeMillis()
+                        runOnUiThread {
+                            val key = findKey(id)
+                            key?.put("ping", value)
+                            key?.put("pingAt", now)
+                            showPing(id, value)
+                        }
+                    }
+                    val summary = when {
+                        working == items.size -> "Обход Белых Списков работает на всех ключах: $working из ${items.size}."
+                        working > 0 -> "Обход Белых Списков работает на части ключей: $working из ${items.size}."
+                        else -> "Обход Белых Списков не работает ни на одном ключе (0 из ${items.size})."
+                    }
+                    report = "Белые Списки включены.\n" +
+                        "Интернет напрямую: ✕\n" +
+                        "Сайт из Белых Списков: $directWhite\n\n" +
+                        "Через VPN (пинг до интернета):\n" +
+                        lines.joinToString("\n") +
+                        "\n\n" + summary
+                }
+            } catch (e: Throwable) {
+                report = "Ошибка проверки: ${e.message ?: "неизвестно"}"
+            } finally {
+                runCatching { stopVpnBlocking() }
+                pinging = false
+                pingStatus = ""
+                val finalReport = report
+                runOnUiThread {
+                    save()
+                    if (!isFinishing) {
+                        renderList()
+                        updateStatus()
+                        if (finalReport != null) showDualReport(finalReport)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun showDualReport(message: String) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Двойной пинг")
+            .setMessage(message)
+            .setPositiveButton("Ок", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
     }
 
     private fun startPing(targets: List<PingTarget>) {

@@ -258,6 +258,10 @@ class VpnSvc : VpnService(), PlatformInterface, CommandServerHandler {
         // «Только выбранные приложения»: пустой список = весь трафик в VPN.
         val allowed = getSharedPreferences("lite", MODE_PRIVATE).getStringSet("apps", emptySet()) ?: emptySet()
         for (pkg in allowed) runCatching { b.addAllowedApplication(pkg) }
+        // Себя тоже пропускаем в туннель, иначе двойной пинг из приложения пойдёт мимо VPN.
+        if (allowed.isNotEmpty() && packageName !in allowed) {
+            runCatching { b.addAllowedApplication(packageName) }
+        }
         val a4 = options.getInet4Address()
         while (a4.hasNext()) {
             val p = a4.next()
