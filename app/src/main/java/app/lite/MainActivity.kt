@@ -1199,7 +1199,7 @@ class MainActivity : Activity() {
                 iconCache[entry.pkg] = bitmap
                 entry.icon = bitmap
             }
-            uiHandler.post(onLoaded)
+            uiHandler.post { onLoaded() }
         }
     }
 
