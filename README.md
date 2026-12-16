@@ -1,7 +1,7 @@
 # Cazus
 
-[![Download APK](https://img.shields.io/badge/Download-APK-1A1816?style=for-the-badge&logo=android&logoColor=white)](https://github.com/zayro72-dotcom/cazus-vpn/releases/latest)
-[![Latest release](https://img.shields.io/github/v/release/zayro72-dotcom/cazus-vpn?label=release&style=for-the-badge&color=17683D)](https://github.com/zayro72-dotcom/cazus-vpn/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-APK-1A1816?style=for-the-badge&logo=android&logoColor=white)](https://github.com/zayro72-dotcom/cazus-client/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/zayro72-dotcom/cazus-vpn?label=release&style=for-the-badge&color=17683D)](https://github.com/zayro72-dotcom/cazus-client/releases/latest)
 
 **Cazus** — минималистичный VPN-клиент для Android на базе [sing-box](https://github.com/SagerNet/sing-box) 1.14.9.
 
