@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private var dark = false
     private var bg = 0
     private var surface = 0
+    private var selRow = 0
     private var soft = 0
     private var ink = 0
     private var muted = 0
@@ -94,6 +95,7 @@ class MainActivity : Activity() {
         if (dark) {
             bg = c("#141312")
             surface = c("#201E1C")
+            selRow = c("#201E1C")
             soft = c("#302D2A")
             softBtn = c("#302D2A")
             ink = c("#ECE8E3")
@@ -110,6 +112,7 @@ class MainActivity : Activity() {
         } else {
             bg = c("#E9E5E0")
             surface = c("#F6F3EF")
+            selRow = c("#D3CDC4")
             soft = c("#DAD4CC")
             softBtn = c("#DAD4CC")
             ink = c("#1A1816")
@@ -622,7 +625,8 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(muted)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), 0, dp(8))
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             isClickable = true
             isFocusable = true
             setOnClickListener { showSettings() }
@@ -743,6 +747,17 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
         )
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Плавное затухание списка над нижней панелью.
+        root.addView(
+            View(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(Color.TRANSPARENT, bg),
+                )
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)),
+        )
 
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1070,23 +1085,7 @@ class MainActivity : Activity() {
                 }
             } else if (shown < items.size) {
                 val rest = items.size - shown
-                val next = shown + PAGE_SIZE
-                queue.add {
-                    content.addView(
-                        softButton("Показать ещё ($rest)").apply {
-                            setOnClickListener {
-                                shownCount[pid] = next
-                                renderList(true)
-                            }
-                        },
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                            .apply {
-                                topMargin = dp(8)
-                                marginStart = dp(32)
-                                bottomMargin = dp(4)
-                            },
-                    )
-                }
+                queue.add { showMoreButton(content, pid, rest) }
             }
         }
 
@@ -1101,6 +1100,41 @@ class MainActivity : Activity() {
             listContainer.addView(empty)
         } else {
             flushQueue(gen, queue)
+        }
+    }
+
+    private fun showMoreButton(content: LinearLayout, pid: String, rest: Int): TextView {
+        val btn = softButton("Показать ещё ($rest)")
+        btn.setOnClickListener { appendMoreKeys(pid, content) }
+        content.addView(
+            btn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply {
+                    topMargin = dp(8)
+                    marginStart = dp(32)
+                    bottomMargin = dp(4)
+                },
+        )
+        return btn
+    }
+
+    // Догружает следующую порцию ключей прямо в конец профиля, без перестройки списка:
+    // прокрутка остаётся на месте, ничего не телепортирует.
+    private fun appendMoreKeys(pid: String, content: LinearLayout) {
+        val profile = profiles.firstOrNull { it.optString("id") == pid } ?: return
+        val keys = profile.optJSONArray("keys") ?: return
+        val items = orderedKeys(keys)
+        val already = shownCount[pid] ?: PAGE_SIZE
+        val target = minOf(already + PAGE_SIZE, items.size)
+        val start = minOf(already, items.size)
+        val last = content.getChildAt(content.childCount - 1)
+        if (last is TextView && last.text.toString().startsWith("Показать ещё")) {
+            content.removeView(last)
+        }
+        for (i in start until target) addKeyRow(items[i], content)
+        shownCount[pid] = target
+        if (target < items.size) {
+            showMoreButton(content, pid, items.size - target)
         }
     }
 
@@ -1152,7 +1186,14 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(muted)
             gravity = Gravity.CENTER
-            setPadding(dp(8), 0, dp(8), 0)
+            foreground = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (pid in collapsedProfiles) collapsedProfiles.remove(pid) else collapsedProfiles.add(pid)
+                saveCollapsed()
+                renderList()
+            }
         }
         val name = TextView(this).apply {
             text = profile.optString("name", "Профиль").uppercase()
@@ -1180,7 +1221,7 @@ class MainActivity : Activity() {
             isFocusable = true
             setOnClickListener { showProfileMenu(it, profile, pid) }
         }
-        header.addView(chevron, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)))
+        header.addView(chevron, LinearLayout.LayoutParams(dp(44), dp(44)))
         header.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(info)
         header.addView(menuBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -1261,10 +1302,11 @@ class MainActivity : Activity() {
     }
 
     private fun applyRowSelected(row: KeyRowView, selected: Boolean) {
-        row.marker.background = dotBg(true, if (selected) ink else dotOff)
+        // Невыбранный ключ — кольцо, выбранный — залитая точка.
+        row.marker.background = if (selected) dotBg(true, ink) else dotBg(false, dotOff)
         row.name.typeface = if (selected) medium else Typeface.DEFAULT
         if (selected) {
-            row.card.background = roundBg(surface, 12)
+            row.card.background = roundBg(selRow, 12)
             row.card.setPadding(0, dp(2), 0, dp(2))
         } else {
             row.card.background = null
@@ -1302,7 +1344,7 @@ class MainActivity : Activity() {
                 true
             }
         }
-        val marker = dot(true, ink)
+        val marker = dot(false, dotOff)
         keyDots[keyId] = marker
         val name = TextView(this).apply {
             text = key.optString("name", "Ключ")
@@ -1356,14 +1398,14 @@ class MainActivity : Activity() {
             visibility = if (expanded) View.VISIBLE else View.GONE
         }
         val flow = FlowLayout(this)
-        flow.addView(softButton("Пинг").apply { setOnClickListener { pingSingle(keyId) } })
+        flow.addView(actionButton("Пинг").apply { setOnClickListener { pingSingle(keyId) } })
         if (dualReady()) {
-            flow.addView(softButton("Двойной пинг").apply { setOnClickListener { dualPingSingle(keyId) } })
+            flow.addView(actionButton("Двойной пинг").apply { setOnClickListener { dualPingSingle(keyId) } })
         }
-        flow.addView(softButton("Обновить").apply { setOnClickListener { refreshProfileOfKey(keyId) } })
-        flow.addView(softButton("Копировать").apply { setOnClickListener { copyLink(key) } })
-        flow.addView(softButton("QR").apply { setOnClickListener { showKeyQr(key) } })
-        flow.addView(softButton("Перенести...").apply { setOnClickListener { showMoveKeyDialog(key) } })
+        flow.addView(actionButton("Обновить").apply { setOnClickListener { refreshProfileOfKey(keyId) } })
+        flow.addView(actionButton("Копировать").apply { setOnClickListener { copyLink(key) } })
+        flow.addView(actionButton("QR").apply { setOnClickListener { showKeyQr(key) } })
+        flow.addView(actionButton("Перенести...").apply { setOnClickListener { showMoveKeyDialog(key) } })
         actions.addView(
             flow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -1394,7 +1436,7 @@ class MainActivity : Activity() {
             divider,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
                 marginStart = dp(30)
-                marginEnd = dp(0)
+                marginEnd = dp(12)
             },
         )
         val vr = KeyRowView(card, marker, name, actions, divider)
@@ -1414,6 +1456,13 @@ class MainActivity : Activity() {
         foreground = ripple()
         isClickable = true
         isFocusable = true
+    }
+
+    // Кнопки внутри карточки ключа: в светлой теме поверх selRow, в тёмной — свои.
+    private fun actionButton(text: String): TextView {
+        val b = softButton(text)
+        b.background = roundBg(if (dark) softBtn else surface, 12)
+        return b
     }
 
     private fun darkButton(text: String): TextView = TextView(this).apply {
@@ -1755,7 +1804,7 @@ class MainActivity : Activity() {
             conn.readTimeout = timeout
             conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "Cazus/4.1")
+            conn.setRequestProperty("User-Agent", "Cazus/4.2")
             conn.setRequestProperty("Connection", "close")
             conn.connect()
             val code = conn.responseCode

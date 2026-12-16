@@ -10,7 +10,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "app.lite"; minSdk = 24; targetSdk = 34
-        versionCode = 23; versionName = "4.1"
+        versionCode = 24; versionName = "4.2"
     }
     signingConfigs {
         if (hasKeystore) {
