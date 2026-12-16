@@ -6,10 +6,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -51,18 +53,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
-    private val bg = Color.parseColor("#c9c1c1")
-    private val ink = Color.rgb(18, 16, 16)
-    private val muted = Color.rgb(88, 82, 82)
-    private val line = Color.rgb(176, 168, 168)
-    private val soft = Color.rgb(222, 216, 216)
-    private val green = Color.rgb(20, 110, 52)
-    private val red = Color.rgb(165, 38, 38)
+    private val bg = Color.parseColor("#E9E5E0")
+    private val surface = Color.parseColor("#F6F3EF")
+    private val soft = Color.parseColor("#DAD4CC")
+    private val ink = Color.parseColor("#1A1816")
+    private val muted = Color.parseColor("#645E58")
+    private val line = Color.parseColor("#D0CAC1")
+    private val dotOff = Color.parseColor("#A39C94")
+    private val green = Color.parseColor("#17683D")
+    private val red = Color.parseColor("#B3342B")
+    private val amber = Color.parseColor("#A15C00")
+    private val busy = Color.parseColor("#57514B")
+
+    private val medium by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val light by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
 
     private val sp by lazy { getSharedPreferences("lite", Context.MODE_PRIVATE) }
     private val store by lazy { Store(this) }
     private val profiles = mutableListOf<JSONObject>()
     private val pingViews = mutableMapOf<String, TextView>()
+    private val keyDots = mutableMapOf<String, View>()
     private val collapsedProfiles = mutableSetOf<String>()
     private val shownCount = mutableMapOf<String, Int>()
     private val dnsNames = listOf("Cloudflare 1.1.1.1", "Google 8.8.8.8", "Системный")
@@ -79,7 +89,7 @@ class MainActivity : Activity() {
     private var sortMode = 0
     private var query = ""
     private var allowedApps: Set<String> = emptySet()
-    private var lastButtonActive: Boolean? = null
+    private var lastButtonState: String? = null
     private var pendingAction: (() -> Unit)? = null
 
     @Volatile private var pinging = false
@@ -88,6 +98,7 @@ class MainActivity : Activity() {
 
     private lateinit var listContainer: LinearLayout
     private lateinit var statusText: TextView
+    private lateinit var statusDot: View
     private lateinit var connectBtn: TextView
     private lateinit var searchRow: LinearLayout
     private lateinit var searchInput: EditText
@@ -115,10 +126,47 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun roundBg(color: Int, radius: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = dp(radius).toFloat()
-        setColor(color)
+    private fun dpF(v: Float): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun roundBg(color: Int, radius: Int, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radius).toFloat()
+            setColor(color)
+            if (strokeColor != null) setStroke(dpF(1.5f), strokeColor)
+        }
+
+    // Точка-индикатор: залитая или кольцо, без текстовых символов ●/○.
+    private fun dotBg(filled: Boolean, color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        if (filled) {
+            setColor(color)
+        } else {
+            setColor(Color.TRANSPARENT)
+            setStroke(dpF(1.5f), color)
+        }
+    }
+
+    private fun dot(filled: Boolean, color: Int): View = View(this).apply { background = dotBg(filled, color) }
+
+    private fun ripple(): RippleDrawable = RippleDrawable(ColorStateList.valueOf(0x22000000), null, null)
+
+    private fun styleDialog(dialog: AlertDialog) {
+        dialog.window?.setBackgroundDrawable(roundBg(surface, 20))
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(ink)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(muted)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(ink)
+    }
+
+    private fun confirm(message: String, onYes: () -> Unit) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Вы уверены?")
+            .setMessage(message)
+            .setPositiveButton("Удалить") { _, _ -> onYes() }
+            .setNegativeButton("Отмена", null)
+            .create()
+        dialog.show()
+        styleDialog(dialog)
     }
 
     private fun toast(message: String) {
@@ -147,12 +195,28 @@ class MainActivity : Activity() {
             setTextColor(ink)
             typeface = Typeface.DEFAULT_BOLD
         }
-        statusText = TextView(this).apply {
-            textSize = 12f
-            setTextColor(muted)
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, 0)
         }
+        statusDot = dot(true, muted)
+        statusRow.addView(
+            statusDot,
+            LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(6) },
+        )
+        statusText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(muted)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statusRow.addView(
+            statusText,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
         titles.addView(title)
-        titles.addView(statusText)
+        titles.addView(statusRow)
         val more = TextView(this).apply {
             text = "⋮"
             textSize = 26f
@@ -167,17 +231,17 @@ class MainActivity : Activity() {
 
         searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(16), 0, dp(16), dp(8))
+            setPadding(dp(12), 0, dp(12), dp(10))
             visibility = View.GONE
         }
         searchInput = EditText(this).apply {
             hint = "Поиск"
-            textSize = 14f
+            textSize = 15f
             setTextColor(ink)
             setHintTextColor(muted)
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             background = roundBg(soft, 12)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -191,7 +255,7 @@ class MainActivity : Activity() {
                 }
             })
         }
-        searchRow.addView(searchInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
+        searchRow.addView(searchInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
         root.addView(searchRow)
 
         val scroll = ScrollView(this).apply {
@@ -211,29 +275,32 @@ class MainActivity : Activity() {
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(16))
+            setPadding(dp(16), dp(12), dp(16), dp(16))
         }
         val clip = TextView(this).apply {
-            text = "📋"
-            textSize = 22f
+            text = "+"
+            textSize = 28f
+            typeface = light
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = roundBg(ink, 16)
+            setTextColor(ink)
+            background = roundBg(soft, 18)
+            foreground = ripple()
             isClickable = true
             isFocusable = true
             contentDescription = "Добавить ключ"
             setOnClickListener { showAddDialog() }
         }
-        bottom.addView(clip, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(12) })
+        bottom.addView(clip, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) })
         connectBtn = TextView(this).apply {
             gravity = Gravity.CENTER
             textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = medium
+            foreground = ripple()
             isClickable = true
             isFocusable = true
             setOnClickListener { toggleConnection() }
         }
-        bottom.addView(connectBtn, LinearLayout.LayoutParams(0, dp(52), 1f))
+        bottom.addView(connectBtn, LinearLayout.LayoutParams(0, dp(56), 1f))
         root.addView(bottom)
         setContentView(root)
     }
@@ -284,7 +351,10 @@ class MainActivity : Activity() {
 
     private fun pingColor(value: String): Int = when {
         value.startsWith("✕") -> red
-        value.endsWith("мс") -> green
+        value.endsWith("мс") -> {
+            val ms = value.dropLast(3).trim().toIntOrNull() ?: 0
+            if (ms >= 300) amber else green
+        }
         else -> muted
     }
 
@@ -326,6 +396,7 @@ class MainActivity : Activity() {
     private fun renderList() {
         listContainer.removeAllViews()
         pingViews.clear()
+        keyDots.clear()
         val hasKeys = profiles.any { (it.optJSONArray("keys")?.length() ?: 0) > 0 }
         searchRow.visibility = if (hasKeys) View.VISIBLE else View.GONE
         if (!hasKeys) {
@@ -341,7 +412,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
             }
             val sub = TextView(this).apply {
-                text = "Нажмите 📋 внизу, чтобы вставить ключ\nили ссылку на профиль"
+                text = "Нажмите + внизу, чтобы вставить ключ\nили ссылку на профиль"
                 textSize = 13f
                 setTextColor(muted)
                 gravity = Gravity.CENTER
@@ -355,6 +426,7 @@ class MainActivity : Activity() {
 
         val searching = query.trim().isNotEmpty()
         var visible = 0
+        var first = true
         for (profile in profiles) {
             val keys = profile.optJSONArray("keys") ?: continue
             if (keys.length() == 0) continue
@@ -364,7 +436,8 @@ class MainActivity : Activity() {
             visible += items.size
 
             val collapsed = !searching && pid in collapsedProfiles
-            listContainer.addView(profileHeader(profile, pid, items.size, collapsed))
+            listContainer.addView(profileHeader(profile, pid, items.size, collapsed, first))
+            first = false
             if (collapsed) continue
 
             val shown = if (searching) items.size else minOf(shownCount[pid] ?: PAGE_SIZE, items.size)
@@ -396,11 +469,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun profileHeader(profile: JSONObject, pid: String, count: Int, collapsed: Boolean): LinearLayout {
+    private fun profileHeader(
+        profile: JSONObject,
+        pid: String,
+        count: Int,
+        collapsed: Boolean,
+        first: Boolean,
+    ): LinearLayout {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(16), dp(8), dp(4))
+            setPadding(dp(8), dp(if (first) 8 else 24), dp(8), dp(4))
+            foreground = ripple()
             setOnClickListener {
                 if (pid in collapsedProfiles) collapsedProfiles.remove(pid) else collapsedProfiles.add(pid)
                 saveCollapsed()
@@ -410,15 +490,17 @@ class MainActivity : Activity() {
         val name = TextView(this).apply {
             text = profile.optString("name", "Профиль").uppercase()
             textSize = 11f
+            typeface = medium
             setTextColor(muted)
-            letterSpacing = 0.08f
+            letterSpacing = 0.1f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val info = TextView(this).apply {
             text = "· $count" + if (isStale(profile)) " · обновите" else ""
             textSize = 11f
-            setTextColor(if (isStale(profile)) red else muted)
+            typeface = medium
+            setTextColor(if (isStale(profile)) amber else muted)
             maxLines = 1
         }
         val chevron = TextView(this).apply {
@@ -436,35 +518,43 @@ class MainActivity : Activity() {
     private fun addKeyRow(key: JSONObject) {
         val keyId = key.optString("id")
         val selected = keyId == selectedId
+        val failed = key.optString("ping").startsWith("✕")
+        // Выбранный ключ — карточка: строка и раскрытые действия в одном фоне.
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (selected) {
+                background = roundBg(surface, 12)
+                setPadding(0, dp(2), 0, dp(2))
+            }
+        }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(2), dp(4))
+            setPadding(dp(10), dp(4), dp(2), dp(4))
             minimumHeight = dp(52)
+            foreground = ripple()
             setOnClickListener { selectKey(keyId) }
             setOnLongClickListener {
                 copyLink(key)
                 true
             }
         }
-        val dot = TextView(this).apply {
-            text = if (selected) "●" else "○"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(if (selected) ink else line)
-        }
+        val marker = dot(selected, if (selected) ink else dotOff)
+        keyDots[keyId] = marker
         val name = TextView(this).apply {
             text = key.optString("name", "Ключ")
-            textSize = 15f
-            setTextColor(ink)
+            textSize = 16f
+            setTextColor(if (failed) muted else ink)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            typeface = if (selected) medium else Typeface.DEFAULT
         }
         val ping = key.optString("ping")
         val pingView = TextView(this).apply {
             text = ping
-            textSize = 11f
+            textSize = 12f
+            typeface = medium
+            fontFeatureSettings = "tnum"
             maxLines = 1
             setPadding(dp(8), 0, dp(2), 0)
             setTextColor(pingColor(ping))
@@ -475,22 +565,33 @@ class MainActivity : Activity() {
             textSize = 22f
             setTextColor(ink)
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(4), dp(10), dp(6))
+            isClickable = true
+            isFocusable = true
+            foreground = ripple()
             setOnClickListener {
                 expandedId = if (expandedId == keyId) "" else keyId
                 renderList()
             }
         }
-        row.addView(dot, LinearLayout.LayoutParams(dp(22), LinearLayout.LayoutParams.WRAP_CONTENT))
+        row.addView(
+            marker,
+            LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+                marginStart = dp(4)
+                marginEnd = dp(12)
+            },
+        )
         row.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(pingView)
-        row.addView(more)
-        listContainer.addView(row)
+        row.addView(more, LinearLayout.LayoutParams(dp(44), dp(44)))
+        card.addView(
+            row,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
 
         if (expandedId == keyId) {
             val actions = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(32), 0, dp(8), dp(10))
+                setPadding(dp(26), 0, dp(10), dp(10))
             }
             val pingRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -528,23 +629,40 @@ class MainActivity : Activity() {
                 }
                 actions.addView(stamp)
             }
-            listContainer.addView(actions)
+            card.addView(
+                actions,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            )
         }
 
-        val divider = View(this).apply { setBackgroundColor(line) }
         listContainer.addView(
-            divider,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply { marginStart = dp(30) },
+            card,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(1) },
         )
+        // У выбранного ключа разделитель не нужен: он и так отделён фоном.
+        if (!selected) {
+            val divider = View(this).apply { setBackgroundColor(line) }
+            listContainer.addView(
+                divider,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                    marginStart = dp(30)
+                    marginEnd = dp(8)
+                },
+            )
+        }
     }
 
     private fun softButton(text: String): TextView = TextView(this).apply {
         this.text = text
         textSize = 13f
+        typeface = medium
         setTextColor(ink)
         gravity = Gravity.CENTER
         setPadding(dp(14), dp(8), dp(14), dp(8))
-        background = roundBg(soft, 10)
+        minHeight = dp(36)
+        background = roundBg(soft, 12)
+        foreground = ripple()
         isClickable = true
         isFocusable = true
     }
@@ -552,40 +670,67 @@ class MainActivity : Activity() {
     private fun darkButton(text: String): TextView = TextView(this).apply {
         this.text = text
         textSize = 14f
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = medium
         setTextColor(Color.WHITE)
         gravity = Gravity.CENTER
         background = roundBg(ink, 12)
+        foreground = ripple()
         isClickable = true
         isFocusable = true
     }
 
     private fun updateStatus() {
-        if (!::statusText.isInitialized || !::connectBtn.isInitialized) return
+        if (!::statusText.isInitialized || !::connectBtn.isInitialized || !::statusDot.isInitialized) return
         val state = Main.state
         val selectedName = findKey(selectedId)?.optString("name").orEmpty()
+        val dots = ".".repeat(((SystemClock.elapsedRealtime() / 500) % 3).toInt())
         statusText.text = when {
             pinging -> pingStatus.ifEmpty { "Пинг…" }
             state == "on" -> if (selectedName.isNotEmpty()) "Подключено · $selectedName" else "Подключено"
-            state == "connecting" -> "Подключение…"
+            state == "connecting" -> "Подключение$dots"
             state == "off" -> "Выключено"
             else -> state
         }
-        statusText.setTextColor(
-            when {
-                pinging -> muted
-                state == "on" -> green
-                state.startsWith("Ошибка") -> red
-                else -> muted
-            },
-        )
-        val active = state == "on" || state == "connecting"
-        if (lastButtonActive != active) {
-            lastButtonActive = active
-            connectBtn.text = if (active) "Отключить" else "Подключить"
-            connectBtn.background = roundBg(if (active) soft else ink, 16)
-            connectBtn.setTextColor(if (active) ink else Color.WHITE)
+        val tone = when {
+            pinging -> muted
+            state == "on" -> green
+            state.startsWith("Ошибка") -> red
+            state == "connecting" -> busy
+            else -> muted
         }
+        statusText.setTextColor(tone)
+        statusDot.background = dotBg(true, tone)
+
+        val buttonState = when {
+            state == "on" -> "on"
+            state == "connecting" -> "connecting"
+            else -> "off"
+        }
+        if (lastButtonState != buttonState) {
+            lastButtonState = buttonState
+            when (buttonState) {
+                "on" -> {
+                    connectBtn.text = "Отключить"
+                    connectBtn.background = roundBg(soft, 18, green)
+                    connectBtn.setTextColor(ink)
+                }
+                "connecting" -> {
+                    connectBtn.text = "Подключение$dots"
+                    connectBtn.background = roundBg(busy, 18)
+                    connectBtn.setTextColor(Color.WHITE)
+                }
+                else -> {
+                    connectBtn.text = "Подключить"
+                    connectBtn.background = roundBg(ink, 18)
+                    connectBtn.setTextColor(Color.WHITE)
+                }
+            }
+        } else if (buttonState == "connecting") {
+            connectBtn.text = "Подключение$dots"
+        }
+
+        // Точка выбранного ключа становится зелёной, когда туннель поднят.
+        keyDots[selectedId]?.background = dotBg(true, if (buttonState == "on") green else ink)
     }
 
     // ---- меню ----
@@ -652,8 +797,10 @@ class MainActivity : Activity() {
         box.addView(label("Сайт для проверки пинга"))
         val urlInput = EditText(this).apply {
             setText(pingUrl)
-            textSize = 14f
+            textSize = 15f
             setSingleLine()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         box.addView(urlInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -674,8 +821,10 @@ class MainActivity : Activity() {
         box.addView(label("MTU (576–9000)"))
         val mtuInput = EditText(this).apply {
             setText(mtu.toString())
-            textSize = 14f
+            textSize = 15f
             setSingleLine()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         box.addView(mtuInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -711,7 +860,7 @@ class MainActivity : Activity() {
         box.addView(appsInfo)
 
         val scroll = ScrollView(this).apply { addView(box) }
-        AlertDialog.Builder(this)
+        val settingsDialog = AlertDialog.Builder(this)
             .setTitle("Настройки")
             .setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
@@ -752,7 +901,9 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .create()
+        settingsDialog.show()
+        styleDialog(settingsDialog)
     }
 
     private fun showAppPicker() {
@@ -769,7 +920,7 @@ class MainActivity : Activity() {
         }
         val names = apps.map { it.first }.toTypedArray()
         val checked = BooleanArray(apps.size) { apps[it].second in allowedApps }
-        AlertDialog.Builder(this)
+        val pickerDialog = AlertDialog.Builder(this)
             .setTitle("Только эти приложения через VPN")
             .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
             .setPositiveButton("Сохранить") { _, _ ->
@@ -785,7 +936,9 @@ class MainActivity : Activity() {
                 toast("VPN для всех приложений")
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .create()
+        pickerDialog.show()
+        styleDialog(pickerDialog)
     }
 
     // ---- добавление ключа ----
@@ -801,9 +954,11 @@ class MainActivity : Activity() {
         }
         val input = EditText(this).apply {
             hint = "Ключ или ссылка на профиль"
-            textSize = 14f
+            textSize = 15f
             setTextColor(ink)
             setHintTextColor(muted)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundBg(soft, 12)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             minLines = 3
             maxLines = 6
@@ -851,6 +1006,7 @@ class MainActivity : Activity() {
             }
         }
         dialog.show()
+        styleDialog(dialog)
     }
 
     private fun addInput(text: String) {
@@ -1095,12 +1251,7 @@ class MainActivity : Activity() {
             toast("Нет ключей")
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("Вы уверены?")
-            .setMessage("Удалить ключ «${key.optString("name", "Ключ")}»?")
-            .setPositiveButton("Удалить") { _, _ -> deleteKey(key.optString("id")) }
-            .setNegativeButton("Отмена", null)
-            .show()
+        confirm("Удалить ключ «${key.optString("name", "Ключ")}»?") { deleteKey(key.optString("id")) }
     }
 
     private fun deleteKey(id: String) {
@@ -1141,12 +1292,7 @@ class MainActivity : Activity() {
             toast("Нет ключей с ошибкой пинга")
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("Вы уверены?")
-            .setMessage("Удалить $count ключ(ей), пинг которых не прошёл?")
-            .setPositiveButton("Удалить") { _, _ -> deleteFailed() }
-            .setNegativeButton("Отмена", null)
-            .show()
+        confirm("Удалить $count ключ(ей), пинг которых не прошёл?") { deleteFailed() }
     }
 
     private fun deleteFailed() {
@@ -1191,12 +1337,7 @@ class MainActivity : Activity() {
             toast("Нет профилей")
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("Вы уверены?")
-            .setMessage("Удалить профиль «${profile.optString("name", "Профиль")}» и все его ключи?")
-            .setPositiveButton("Удалить") { _, _ -> deleteProfile(profile) }
-            .setNegativeButton("Отмена", null)
-            .show()
+        confirm("Удалить профиль «${profile.optString("name", "Профиль")}» и все его ключи?") { deleteProfile(profile) }
     }
 
     private fun deleteProfile(profile: JSONObject) {
