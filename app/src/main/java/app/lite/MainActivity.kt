@@ -109,6 +109,23 @@ class MainActivity : Activity() {
     private var lastButtonState: String? = null
     private var pendingAction: (() -> Unit)? = null
 
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    // Список рисуется порциями: сначала первая, остальные — по кадрам.
+    private var renderGen = 0
+
+    // Сохранение уходит в отдельный поток: при больших профилях не подвешивает UI.
+    private val saveLock = Any()
+    private val savePool = Executors.newSingleThreadExecutor()
+    @Volatile private var pendingSave: String? = null
+    @Volatile private var saveRunning = false
+
+    // Иконки приложений грузятся лениво, по мере показа строк.
+    private val iconCache = ConcurrentHashMap<String, Bitmap>()
+    private val iconPending = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val iconPool = Executors.newFixedThreadPool(3)
+    private var iconRefreshScheduled = false
+
     @Volatile private var pinging = false
 
     @Volatile private var pingStatus = ""
@@ -367,8 +384,30 @@ class MainActivity : Activity() {
     private fun save() {
         val arr = JSONArray()
         profiles.forEach { arr.put(it) }
-        store.save(arr.toString())
+        val text = arr.toString()
         sp.edit().putString("selected", selectedId).apply()
+        synchronized(saveLock) {
+            pendingSave = text
+            if (!saveRunning) {
+                saveRunning = true
+                savePool.execute { writerLoop() }
+            }
+        }
+    }
+
+    private fun writerLoop() {
+        while (true) {
+            val text = synchronized(saveLock) {
+                val next = pendingSave
+                if (next == null) {
+                    saveRunning = false
+                } else {
+                    pendingSave = null
+                }
+                next
+            } ?: return
+            runCatching { store.save(text) }
+        }
     }
 
     private fun saveCollapsed() {
@@ -422,6 +461,8 @@ class MainActivity : Activity() {
     }
 
     private fun renderList() {
+        renderGen++
+        val gen = renderGen
         listContainer.removeAllViews()
         pingViews.clear()
         keyDots.clear()
@@ -455,6 +496,9 @@ class MainActivity : Activity() {
         val searching = query.trim().isNotEmpty()
         var visible = 0
         var first = true
+        // Всё, что появится ниже, собираем в очередь: первые 5 строк — сразу,
+        // остальные добавляются порциями по кадру, чтобы интерфейс не замирал.
+        val queue = mutableListOf<() -> Unit>()
         for (profile in profiles) {
             val keys = profile.optJSONArray("keys") ?: continue
             if (keys.length() == 0) continue
@@ -464,24 +508,46 @@ class MainActivity : Activity() {
             visible += items.size
 
             val collapsed = !searching && pid in collapsedProfiles
-            listContainer.addView(profileHeader(profile, pid, items.size, collapsed, first))
+            val isFirst = first
+            val count = items.size
+            queue.add { listContainer.addView(profileHeader(profile, pid, count, collapsed, isFirst)) }
             first = false
             if (collapsed) continue
 
-            val shown = if (searching) items.size else minOf(shownCount[pid] ?: PAGE_SIZE, items.size)
-            for (i in 0 until shown) addKeyRow(items[i])
-            if (shown < items.size) {
+            val limit = if (searching) SEARCH_LIMIT else (shownCount[pid] ?: PAGE_SIZE)
+            val shown = minOf(limit, items.size)
+            for (i in 0 until shown) {
+                val item = items[i]
+                queue.add { addKeyRow(item) }
+            }
+            if (searching) {
+                if (items.size > shown) {
+                    queue.add {
+                        listContainer.addView(
+                            TextView(this).apply {
+                                text = "Ещё ${items.size - shown} совпадений — уточните поиск"
+                                textSize = 12f
+                                setTextColor(muted)
+                                setPadding(dp(8), dp(6), dp(8), dp(6))
+                            },
+                        )
+                    }
+                }
+            } else if (shown < items.size) {
                 val rest = items.size - shown
-                listContainer.addView(
-                    softButton("Показать ещё ($rest)").apply {
-                        setOnClickListener {
-                            shownCount[pid] = shown + PAGE_SIZE
-                            renderList()
-                        }
-                    },
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        .apply { topMargin = dp(8) },
-                )
+                val next = shown + PAGE_SIZE
+                queue.add {
+                    listContainer.addView(
+                        softButton("Показать ещё ($rest)").apply {
+                            setOnClickListener {
+                                shownCount[pid] = next
+                                renderList()
+                            }
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            .apply { topMargin = dp(8) },
+                    )
+                }
             }
         }
 
@@ -494,7 +560,27 @@ class MainActivity : Activity() {
                 setPadding(0, dp(60), 0, 0)
             }
             listContainer.addView(empty)
+        } else {
+            flushQueue(gen, queue)
         }
+    }
+
+    // Порциями по RENDER_STEP: первая — сразу, остальные через кадр.
+    private fun flushQueue(gen: Int, queue: MutableList<() -> Unit>) {
+        if (queue.isEmpty()) return
+        var index = 0
+        val step = object : Runnable {
+            override fun run() {
+                if (gen != renderGen) return
+                val end = minOf(index + RENDER_STEP, queue.size)
+                while (index < end) {
+                    queue[index]()
+                    index++
+                }
+                if (index < queue.size) uiHandler.postDelayed(this, 8)
+            }
+        }
+        step.run()
     }
 
     private fun profileHeader(
@@ -1071,21 +1157,22 @@ class MainActivity : Activity() {
 
     // ---- выбор приложений ----
 
-    private data class AppEntry(val label: String, val pkg: String, val icon: Bitmap?)
+    private class AppEntry(val label: String, val pkg: String) {
+        @Volatile var icon: Bitmap? = null
+    }
 
+    // Сначала только названия и пакеты — это быстро. Иконки подгружаются
+    // в фоне и только для тех строк, которые человек реально видит.
     private fun loadApps(): List<AppEntry> {
         val pm = packageManager
         return runCatching {
-            pm.getInstalledApplications(0)
-                .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
-                .map { info ->
-                    AppEntry(
-                        label = pm.getApplicationLabel(info).toString(),
-                        pkg = info.packageName,
-                        icon = runCatching { drawableToBitmap(pm.getApplicationIcon(info), dp(36)) }.getOrNull(),
-                    )
-                }
-                .sortedBy { it.label.lowercase() }
+            val list = mutableListOf<AppEntry>()
+            for (info in pm.getInstalledApplications(0)) {
+                if (info.packageName == packageName) continue
+                if (pm.getLaunchIntentForPackage(info.packageName) == null) continue
+                list.add(AppEntry(pm.getApplicationLabel(info).toString(), info.packageName))
+            }
+            list.sortedBy { it.label.lowercase() }
         }.getOrDefault(emptyList())
     }
 
@@ -1096,23 +1183,73 @@ class MainActivity : Activity() {
         return bitmap
     }
 
-    private inner class AppAdapter(
-        private var items: List<AppEntry>,
-        private val checked: MutableSet<String>,
-    ) : BaseAdapter() {
-        fun update(newItems: List<AppEntry>) {
-            items = newItems
+    private fun requestIcon(entry: AppEntry, size: Int, onLoaded: () -> Unit) {
+        val cached = iconCache[entry.pkg]
+        if (cached != null) {
+            entry.icon = cached
+            return
+        }
+        if (!iconPending.add(entry.pkg)) return
+        iconPool.execute {
+            val bitmap = runCatching {
+                drawableToBitmap(packageManager.getApplicationIcon(entry.pkg), size)
+            }.getOrNull()
+            iconPending.remove(entry.pkg)
+            if (bitmap != null) {
+                iconCache[entry.pkg] = bitmap
+                entry.icon = bitmap
+            }
+            uiHandler.post(onLoaded)
+        }
+    }
+
+    // Обновляем список не чаще раза в 150 мс, иначе иконки «дёргают» разметку.
+    private fun refreshIcons(adapter: BaseAdapter) {
+        if (iconRefreshScheduled) return
+        iconRefreshScheduled = true
+        uiHandler.postDelayed({
+            iconRefreshScheduled = false
+            runCatching { adapter.notifyDataSetChanged() }
+        }, 150)
+    }
+
+    private inner class AppAdapter(private val checked: MutableSet<String>) : BaseAdapter() {
+        private var source: List<AppEntry> = emptyList()
+        private var shown = 0
+        private var reveal: Runnable? = null
+
+        // Показываем список порциями по RENDER_STEP, начиная с первой сразу.
+        fun setSource(items: List<AppEntry>) {
+            reveal?.let { uiHandler.removeCallbacks(it) }
+            source = items
+            shown = 0
             notifyDataSetChanged()
+            val step = object : Runnable {
+                override fun run() {
+                    shown = minOf(shown + RENDER_STEP, source.size)
+                    notifyDataSetChanged()
+                    if (shown < source.size) uiHandler.postDelayed(this, 12)
+                }
+            }
+            reveal = step
+            uiHandler.post(step)
         }
 
-        override fun getCount(): Int = items.size
+        fun stopReveal() {
+            reveal?.let { uiHandler.removeCallbacks(it) }
+            reveal = null
+        }
 
-        override fun getItem(position: Int): Any = items[position]
+        fun entryAt(position: Int): AppEntry? = source.getOrNull(position)
+
+        override fun getCount(): Int = shown
+
+        override fun getItem(position: Int): Any = source[position]
 
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val entry = items[position]
+            val entry = source[position]
             val row = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1121,6 +1258,9 @@ class MainActivity : Activity() {
             val icon = ImageView(this@MainActivity).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageBitmap(entry.icon)
+            }
+            if (entry.icon == null) {
+                requestIcon(entry, dp(32)) { refreshIcons(this@AppAdapter) }
             }
             row.addView(icon, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
             row.addView(
@@ -1145,11 +1285,6 @@ class MainActivity : Activity() {
     }
 
     private fun showAppPicker() {
-        val apps = loadApps()
-        if (apps.isEmpty()) {
-            toast("Не удалось получить список приложений")
-            return
-        }
         val checked = allowedApps.toMutableSet()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1168,33 +1303,51 @@ class MainActivity : Activity() {
             search,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
+        val hint = TextView(this).apply {
+            text = "Загрузка приложений…"
+            textSize = 13f
+            setTextColor(muted)
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        box.addView(
+            hint,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
         val listView = ListView(this).apply {
             divider = null
             dividerHeight = 0
+            visibility = View.INVISIBLE
         }
         box.addView(
             listView,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)).apply { topMargin = dp(8) },
         )
 
-        var visible = apps
-        val adapter = AppAdapter(visible, checked)
+        val adapter = AppAdapter(checked)
         listView.adapter = adapter
+        var all: List<AppEntry> = emptyList()
+
+        fun applyFilter(text: String) {
+            if (all.isEmpty()) return
+            val q = text.trim().lowercase()
+            adapter.setSource(
+                if (q.isEmpty()) {
+                    all
+                } else {
+                    all.filter { it.label.lowercase().contains(q) || it.pkg.contains(q) }
+                },
+            )
+        }
+
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                val q = s?.toString().orEmpty().trim().lowercase()
-                visible = if (q.isEmpty()) {
-                    apps
-                } else {
-                    apps.filter { it.label.lowercase().contains(q) || it.pkg.contains(q) }
-                }
-                adapter.update(visible)
+                applyFilter(s?.toString().orEmpty())
             }
         })
         listView.setOnItemClickListener { _, _, position, _ ->
-            val entry = visible.getOrNull(position) ?: return@setOnItemClickListener
+            val entry = adapter.entryAt(position) ?: return@setOnItemClickListener
             if (!checked.add(entry.pkg)) checked.remove(entry.pkg)
             adapter.notifyDataSetChanged()
         }
@@ -1215,8 +1368,26 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Отмена", null)
             .create()
+        dialog.setOnDismissListener { adapter.stopReveal() }
         dialog.show()
         styleDialog(dialog)
+
+        // Список тянем в фоне: диалог уже открыт и отзывчив.
+        Thread {
+            val apps = loadApps()
+            uiHandler.post {
+                if (!dialog.isShowing) return@post
+                all = apps
+                if (apps.isEmpty()) {
+                    toast("Не удалось получить список приложений")
+                    dialog.dismiss()
+                    return@post
+                }
+                hint.visibility = View.GONE
+                listView.visibility = View.VISIBLE
+                applyFilter(search.text?.toString().orEmpty())
+            }
+        }.start()
     }
 
     // ---- добавление ключа ----
@@ -1848,6 +2019,21 @@ class MainActivity : Activity() {
         }
     }
 
+    // Уходя с экрана, ждём фоновую запись профилей (обычно это единицы мс).
+    override fun onPause() {
+        super.onPause()
+        flushSave(800)
+    }
+
+    private fun flushSave(timeoutMs: Long) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val busy = synchronized(saveLock) { saveRunning || pendingSave != null }
+            if (!busy) return
+            runCatching { Thread.sleep(15) }
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -2050,5 +2236,7 @@ class MainActivity : Activity() {
         private const val REQ_EXPORT = 10
         private const val REQ_IMPORT = 11
         private const val PAGE_SIZE = 25
+        private const val RENDER_STEP = 5
+        private const val SEARCH_LIMIT = 100
     }
 }
