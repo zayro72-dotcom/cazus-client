@@ -45,10 +45,12 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -148,6 +150,7 @@ class MainActivity : Activity() {
     private var pingTimeout = 3000
     private var pingThreads = 8
     private var pingOnStart = false
+    private var failover = false
     private var allowedApps: Set<String> = emptySet()
     private var dualInternet = ""
     private var dualWhite = ""
@@ -190,6 +193,53 @@ class MainActivity : Activity() {
     }
     private var lastStatusTone = Int.MIN_VALUE
     private var lastSelectedDotColor = Int.MIN_VALUE
+
+    // Автопереключение ключа, если активный перестал отвечать.
+    private var failoverBusy = false
+    private var failoverFails = 0
+    private val failoverRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            if (!failover || pinging || !Data.loaded || Main.state != "on") {
+                failoverFails = 0
+                uiHandler.postDelayed(this, 5000)
+                return
+            }
+            if (failoverBusy) {
+                uiHandler.postDelayed(this, 5000)
+                return
+            }
+            val key = findKey(selectedId)
+            val parsed = key?.let { k -> runCatching { Parser.link(k.optString("link")) }.getOrNull() }
+            val host = parsed?.optString("server").orEmpty()
+            val port = parsed?.optInt("server_port", 0) ?: 0
+            if (host.isEmpty() || port <= 0) {
+                uiHandler.postDelayed(this, 15000)
+                return
+            }
+            failoverBusy = true
+            Thread {
+                dnsCache.remove(host)
+                val value = tcpPingHost(host, port, 2500)
+                uiHandler.post {
+                    failoverBusy = false
+                    if (isFinishing || isDestroyed) return@post
+                    if (!failover || pinging || Main.state != "on") {
+                        failoverFails = 0
+                    } else if (value == "✕") {
+                        failoverFails++
+                        if (failoverFails >= 2) {
+                            failoverFails = 0
+                            switchToWorkingKey()
+                        }
+                    } else {
+                        failoverFails = 0
+                    }
+                }
+            }.start()
+            uiHandler.postDelayed(this, 15000)
+        }
+    }
 
     private data class Resolved(val address: InetAddress, val at: Long)
 
@@ -259,6 +309,8 @@ class MainActivity : Activity() {
         // Сервис сообщает о смене состояния (подключено/ошибка) через Main.listener.
         Main.listener = { if (!isFinishing) updateStatus() }
         updateStatus()
+        uiHandler.removeCallbacks(failoverRunnable)
+        uiHandler.postDelayed(failoverRunnable, 5000)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -508,6 +560,7 @@ class MainActivity : Activity() {
         autoDetect = sp.getBoolean("autoDetect", true)
         localDirect = sp.getBoolean("localDirect", true)
         reloadOnNet = sp.getBoolean("reloadOnNet", true)
+        failover = sp.getBoolean("failover", false)
         pingTimeout = sp.getInt("pingTimeout", 3000).coerceIn(500, 15000)
         pingThreads = sp.getInt("pingThreads", 8).coerceIn(1, 32)
         pingOnStart = sp.getBoolean("pingOnStart", false)
@@ -1291,6 +1344,44 @@ class MainActivity : Activity() {
         styleDialog(dialog)
     }
 
+    private fun normalizeUrl(raw: String): String? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        val withScheme = if (text.contains("://")) text else "https://$text"
+        val uri = runCatching { Uri.parse(withScheme) }.getOrNull() ?: return null
+        if (uri.host?.trim().isNullOrEmpty()) return null
+        return withScheme
+    }
+
+    // HTTP(S)-проверка: сайт считается доступным, если вернул любой HTTP-ответ.
+    private fun httpCheck(rawUrl: String, timeout: Int): String {
+        val url = normalizeUrl(rawUrl) ?: return "✕"
+        val start = SystemClock.elapsedRealtime()
+        var opened: HttpURLConnection? = null
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            opened = conn
+            conn.connectTimeout = timeout
+            conn.readTimeout = timeout
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", "Cazus/3.6")
+            conn.setRequestProperty("Connection", "close")
+            conn.connect()
+            val code = conn.responseCode
+            if (code > 0) {
+                val ms = (SystemClock.elapsedRealtime() - start).toInt()
+                if (ms < 1) "1 мс" else "$ms мс"
+            } else {
+                "✕"
+            }
+        } catch (e: Throwable) {
+            "✕"
+        } finally {
+            runCatching { opened?.disconnect() }
+        }
+    }
+
     // Разбирает ссылку вида https://site.ru/path или site.ru в хост и порт.
     private fun parseTarget(raw: String): Pair<String, Int>? {
         val text = raw.trim()
@@ -1461,6 +1552,8 @@ class MainActivity : Activity() {
         box.addView(local)
         val reload = check("Перезапуск ядра при смене сети", reloadOnNet)
         box.addView(reload)
+        val fo = check("Автопереключение ключа при обрыве", failover)
+        box.addView(fo)
         val auto = check("Включать VPN после перезагрузки", autoStart)
         box.addView(auto)
         val pingStart = check("Пинговать ключи при запуске", pingOnStart)
@@ -1489,6 +1582,7 @@ class MainActivity : Activity() {
                 autoDetect = detect.isChecked
                 localDirect = local.isChecked
                 reloadOnNet = reload.isChecked
+                failover = fo.isChecked
                 val wasAuto = autoStart
                 autoStart = auto.isChecked
                 pingOnStart = pingStart.isChecked
@@ -1505,6 +1599,7 @@ class MainActivity : Activity() {
                     .putBoolean("autoDetect", autoDetect)
                     .putBoolean("localDirect", localDirect)
                     .putBoolean("reloadOnNet", reloadOnNet)
+                    .putBoolean("failover", failover)
                     .putBoolean("autostart", autoStart)
                     .putBoolean("pingOnStart", pingOnStart)
                     .putInt("pingTimeout", pingTimeout)
@@ -1558,6 +1653,7 @@ class MainActivity : Activity() {
         autoDetect = true
         localDirect = true
         reloadOnNet = true
+        failover = false
         pingTimeout = 3000
         pingThreads = 8
         pingOnStart = false
@@ -1574,6 +1670,7 @@ class MainActivity : Activity() {
             .putBoolean("autoDetect", autoDetect)
             .putBoolean("localDirect", localDirect)
             .putBoolean("reloadOnNet", reloadOnNet)
+            .putBoolean("failover", failover)
             .putInt("pingTimeout", pingTimeout)
             .putInt("pingThreads", pingThreads)
             .putBoolean("pingOnStart", pingOnStart)
@@ -2509,6 +2606,44 @@ class MainActivity : Activity() {
         }
     }
 
+    // Автопереключение: выбирает рабочий ключ с лучшим пингом и поднимает VPN на нём.
+    private fun switchToWorkingKey() {
+        if (!Data.loaded || pinging) return
+        val currentId = selectedId
+        var best: JSONObject? = null
+        var bestWeight = Int.MAX_VALUE
+        for (profile in profiles) {
+            val keys = profile.optJSONArray("keys") ?: continue
+            for (i in 0 until keys.length()) {
+                val key = keys.getJSONObject(i)
+                if (key.optString("id") == currentId) continue
+                val ping = key.optString("ping")
+                if (!ping.endsWith("мс")) continue
+                val weight = pingWeight(ping)
+                if (weight < bestWeight) {
+                    bestWeight = weight
+                    best = key
+                }
+            }
+        }
+        val next = best
+        if (next == null) {
+            toast("Связь пропала: рабочих ключей для переключения нет")
+            return
+        }
+        val cfg = buildCfg(next) ?: return
+        selectedId = next.optString("id")
+        expandedId = ""
+        save()
+        renderList()
+        updateStatus()
+        toast("Связь пропала — переключаюсь на «${next.optString("name", "Ключ")}»")
+        Thread {
+            stopVpnBlocking()
+            startVpn(cfg)
+        }.start()
+    }
+
     private fun startVpn(cfg: String) {
         Main.state = "connecting"
         val intent = Intent(this, VpnSvc::class.java).putExtra("cfg", cfg)
@@ -2529,6 +2664,7 @@ class MainActivity : Activity() {
     // Уходя с экрана, дописываем отложенное сохранение и ждём фоновую запись.
     override fun onPause() {
         Main.listener = null
+        uiHandler.removeCallbacks(failoverRunnable)
         if (saveScheduled) flushSaveNow()
         super.onPause()
         flushSave(800)
@@ -2729,10 +2865,10 @@ class MainActivity : Activity() {
                 // 1. VPN должен быть выключен — проверяем, есть ли интернет напрямую.
                 stopVpnBlocking()
                 dnsCache.clear()
-                val directInternet = tcpPingHost(internet.first, internet.second, timeout)
+                val directInternet = httpCheck(dualInternet, timeout)
                 pingStatus = "Двойной пинг: сайт из белых списков…"
                 runOnUiThread { updateStatus() }
-                val directWhite = tcpPingHost(white.first, white.second, timeout)
+                val directWhite = httpCheck(dualWhite, timeout)
                 if (pingCancelled) {
                     report = "Двойной пинг отменён."
                 } else if (directInternet != "✕") {
@@ -2758,7 +2894,7 @@ class MainActivity : Activity() {
                             if (waitVpnState(20000)) {
                                 runCatching { Thread.sleep(350) }
                                 dnsCache.clear()
-                                value = tcpPingHost(internet.first, internet.second, timeout)
+                                value = httpCheck(dualInternet, timeout)
                             }
                             stopVpnBlocking()
                             if (pingCancelled) break
