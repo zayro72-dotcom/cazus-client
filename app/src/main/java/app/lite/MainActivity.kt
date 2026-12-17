@@ -240,7 +240,7 @@ class MainActivity : Activity() {
     private val strategyNames = listOf("Только IPv4", "Сначала IPv4", "Сначала IPv6", "Только IPv6")
     private val logValues = listOf("warn", "info", "debug", "error")
     private val logNames = listOf("warn — только проблемы", "info — обычный", "debug — подробный", "error — только ошибки")
-    private val subAutoNames = listOf("Выкл", "При запуске", "Раз в 12 часов", "Раз в сутки")
+    private val subAutoNames = listOf("Выкл", "При запуске", "Раз в час", "Своё время", "Раз в 12 часов", "Раз в сутки")
 
     private var selectedId = ""
     private var expandedId = ""
@@ -260,6 +260,7 @@ class MainActivity : Activity() {
     private var routeDirect: List<String> = emptyList()
     private var routeProxy: List<String> = emptyList()
     private var subAuto = 0
+    private var subAutoMin = 60
     private var sniff = false
     private var reloadOnNet = true
     private var pingTimeout = 3000
@@ -810,7 +811,8 @@ class MainActivity : Activity() {
         localDirect = sp.getBoolean("localDirect", true)
         routeDirect = (sp.getStringSet("routeDirect", emptySet()) ?: emptySet()).sorted()
         routeProxy = (sp.getStringSet("routeProxy", emptySet()) ?: emptySet()).sorted()
-        subAuto = sp.getInt("subAuto", 0).coerceIn(0, 3)
+        subAuto = sp.getInt("subAuto", 0).coerceIn(0, subAutoNames.size - 1)
+        subAutoMin = sp.getInt("subAutoMin", 60).coerceIn(5, 10080)
         sniff = sp.getBoolean("sniff", false)
         reloadOnNet = sp.getBoolean("reloadOnNet", true)
         failover = sp.getBoolean("failover", false)
@@ -818,8 +820,8 @@ class MainActivity : Activity() {
         pingThreads = sp.getInt("pingThreads", 8).coerceIn(1, 32)
         pingOnStart = sp.getBoolean("pingOnStart", false)
         allowedApps = sp.getStringSet("apps", emptySet())?.toSet() ?: emptySet()
-        dualInternet = sp.getString("dualInternet", "") ?: ""
-        dualWhite = sp.getString("dualWhite", "") ?: ""
+        dualInternet = sp.getString("dualInternet", DEFAULT_DUAL_INTERNET) ?: ""
+        dualWhite = sp.getString("dualWhite", DEFAULT_DUAL_WHITE) ?: ""
         val collapsed = sp.getStringSet("collapsed", emptySet()) ?: emptySet()
         collapsedProfiles.clear()
         collapsedProfiles.addAll(collapsed)
@@ -1804,7 +1806,7 @@ class MainActivity : Activity() {
             conn.readTimeout = timeout
             conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "Cazus/4.2")
+            conn.setRequestProperty("User-Agent", "Cazus/4.3")
             conn.setRequestProperty("Connection", "close")
             conn.connect()
             val code = conn.responseCode
@@ -1819,6 +1821,20 @@ class MainActivity : Activity() {
         } finally {
             runCatching { opened?.disconnect() }
         }
+    }
+
+    // Есть ли интернет вообще без VPN: проверяем нейтральные сайты, не входящие
+    // в белые списки. Нужно, чтобы отличить белые списки от блокировки первого сайта.
+    private fun neutralInternetWorks(timeout: Int): Boolean {
+        val probes = listOf(
+            "https://example.com",
+            "https://www.cloudflare.com",
+            "http://connectivitycheck.gstatic.com/generate_204",
+        )
+        for (probe in probes) {
+            if (httpCheck(probe, timeout) != "✕") return true
+        }
+        return false
     }
 
     // Разбирает ссылку вида https://site.ru/path или site.ru в хост и порт.
@@ -1909,7 +1925,7 @@ class MainActivity : Activity() {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
             dualInternet = ""
             dualWhite = ""
-            sp.edit().remove("dualInternet").remove("dualWhite").apply()
+            sp.edit().putString("dualInternet", "").putString("dualWhite", "").apply()
             dialog.dismiss()
             toast("Двойной пинг выключен")
         }
@@ -2084,6 +2100,9 @@ class MainActivity : Activity() {
             setSelection(subAuto.coerceIn(0, subAutoNames.size - 1))
         }
         full(subSpin)
+        box.addView(label("Свой интервал, минут (для «Своё время»)"))
+        val subMinInput = input(subAutoMin.toString())
+        full(subMinInput)
 
         box.addView(label("Таймаут пинга, мс (500–15000)"))
         val timeoutInput = input(pingTimeout.toString())
@@ -2111,6 +2130,7 @@ class MainActivity : Activity() {
                 failover = fo.isChecked
                 sniff = sn.isChecked
                 subAuto = subSpin.selectedItemPosition.coerceIn(0, subAutoNames.size - 1)
+                subAutoMin = subMinInput.text.toString().toIntOrNull()?.coerceIn(5, 10080) ?: subAutoMin
                 val wasAuto = autoStart
                 autoStart = auto.isChecked
                 pingOnStart = pingStart.isChecked
@@ -2130,6 +2150,7 @@ class MainActivity : Activity() {
                     .putBoolean("failover", failover)
                     .putBoolean("sniff", sniff)
                     .putInt("subAuto", subAuto)
+                    .putInt("subAutoMin", subAutoMin)
                     .putBoolean("autostart", autoStart)
                     .putBoolean("pingOnStart", pingOnStart)
                     .putInt("pingTimeout", pingTimeout)
@@ -2186,6 +2207,7 @@ class MainActivity : Activity() {
         failover = false
         sniff = false
         subAuto = 0
+        subAutoMin = 60
         pingTimeout = 3000
         pingThreads = 8
         pingOnStart = false
@@ -2205,6 +2227,7 @@ class MainActivity : Activity() {
             .putBoolean("failover", failover)
             .putBoolean("sniff", sniff)
             .putInt("subAuto", subAuto)
+            .putInt("subAutoMin", subAutoMin)
             .putInt("pingTimeout", pingTimeout)
             .putInt("pingThreads", pingThreads)
             .putBoolean("pingOnStart", pingOnStart)
@@ -3316,7 +3339,9 @@ class MainActivity : Activity() {
         if (!hasHttp) return
         val interval = when (subAuto) {
             1 -> 0L
-            2 -> 12L * 60 * 60 * 1000
+            2 -> 60L * 60 * 1000
+            3 -> subAutoMin.coerceIn(5, 10080) * 60L * 1000
+            4 -> 12L * 60 * 60 * 1000
             else -> 24L * 60 * 60 * 1000
         }
         val last = sp.getLong("subAutoAt", 0L)
@@ -4124,6 +4149,11 @@ class MainActivity : Activity() {
                 } else if (directWhite == "✕") {
                     report = "Нет связи: не отвечают ни сайт проверки интернета, ни сайт из Белых Списков.\n\n" +
                         "Интернет напрямую: ✕\nСайт из Белых Списков: ✕"
+                } else if (neutralInternetWorks(timeout)) {
+                    // Интернет без VPN в целом работает → дело в блокировке первого сайта,
+                    // а не в белых списках.
+                    report = "Белые Списки не включены: интернет без VPN работает, просто указанный сайт не отвечает.\n\n" +
+                        "Похоже, он заблокирован (чёрные списки). Проверьте первый адрес:\n$dualInternet"
                 } else {
                     // 2. Белые списки включены: гоняем интернет-сайт через VPN по каждому ключу.
                     val lines = mutableListOf<String>()
@@ -4380,5 +4410,7 @@ class MainActivity : Activity() {
         private const val RENDER_STEP = 5
         private const val PING_BATCH = 10
         private const val SEARCH_LIMIT = 100
+        private const val DEFAULT_DUAL_INTERNET = "https://www.reddit.com/r/"
+        private const val DEFAULT_DUAL_WHITE = "https://web.max.ru/"
     }
 }
